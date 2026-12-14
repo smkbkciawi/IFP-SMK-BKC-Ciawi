@@ -30,9 +30,9 @@ class CasaOsApiClient {
         .build()
 
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(2500, TimeUnit.MILLISECONDS)
-        .readTimeout(3000, TimeUnit.MILLISECONDS)
-        .writeTimeout(3000, TimeUnit.MILLISECONDS)
+        .connectTimeout(4000, TimeUnit.MILLISECONDS)
+        .readTimeout(5000, TimeUnit.MILLISECONDS)
+        .writeTimeout(5000, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
 
@@ -96,6 +96,21 @@ class CasaOsApiClient {
         )
     }
 
+    suspend fun fullSync(
+        baseUrl: String,
+        apiToken: String,
+        request: FullSyncRequest
+    ): ApiResult<FullSyncResponse> {
+        return post(
+            baseUrl = baseUrl,
+            path = "/api/sync",
+            apiToken = apiToken,
+            bodyObj = request,
+            bodyClass = FullSyncRequest::class.java,
+            responseClass = FullSyncResponse::class.java
+        )
+    }
+
     suspend fun fetchDevices(baseUrl: String, apiToken: String): ApiResult<DevicesListResponse> {
         return get(baseUrl, "/api/devices", apiToken, DevicesListResponse::class.java)
     }
@@ -103,10 +118,19 @@ class CasaOsApiClient {
     suspend fun fetchDeviceStatus(
         baseUrl: String,
         apiToken: String,
-        deviceId: String
+        deviceId: String,
+        roomName: String? = null
     ): ApiResult<DeviceStatusDto> {
         val safeId = sanitizePathSegment(deviceId)
-        return get(baseUrl, "/api/devices/$safeId/status", apiToken, DeviceStatusDto::class.java)
+        val encodedRoom = roomName?.trim()?.takeIf { it.isNotBlank() }?.let {
+            java.net.URLEncoder.encode(it, "UTF-8")
+        }
+        val path = if (encodedRoom != null) {
+            "/api/devices/$safeId/status?roomName=$encodedRoom"
+        } else {
+            "/api/devices/$safeId/status"
+        }
+        return get(baseUrl, path, apiToken, DeviceStatusDto::class.java)
     }
 
     suspend fun verifyToken(

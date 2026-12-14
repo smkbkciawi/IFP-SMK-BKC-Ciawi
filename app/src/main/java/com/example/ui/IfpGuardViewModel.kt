@@ -14,6 +14,7 @@ import com.example.data.ConnectionState
 import com.example.data.DEFAULT_LAN_FALLBACK_URL
 import com.example.data.DEFAULT_SCHOOL_SERVER_URL
 import com.example.data.DeviceStatusDto
+import com.example.data.FullSyncRequest
 import com.example.data.SupportMessageDto
 import com.example.data.TeacherEntry
 import com.example.data.UnlockSource
@@ -93,6 +94,8 @@ data class IfpGuardUiState(
     val isPairingSubmitting: Boolean = false,
     val connectionTestMessage: String? = null,
     val isTestingConnection: Boolean = false,
+    val isSyncingWithServer: Boolean = false,
+    val syncErrorMessage: String? = null,
     val lastIssuedTeacherToken: IssuedTeacherToken? = null,
     val importedTeacherSummary: String? = null
 ) {
@@ -182,13 +185,14 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        // Periodic CasaOS Hybrid Sync Loop (status, pending alerts flush, and teacher roster cache sync)
+        // Periodic CasaOS Hybrid Sync Loop (status, pending alerts flush, and full roster/devices/TOTP sync)
         viewModelScope.launch {
             var pollCycle = 0
             while (isActive) {
-                val cfg = _uiState.value.config
-                if (cfg.isSetupComplete && cfg.casaOsUrl.isNotBlank()) {
-                    pollCasaOsServer(cfg, syncRoster = (pollCycle % 5 == 0))
+                val state = _uiState.value
+                val cfg = state.config
+                if (cfg.casaOsUrl.isNotBlank() && (cfg.isSetupComplete || state.showAdminSettings)) {
+                    pollCasaOsServer(cfg, syncRoster = (pollCycle % 3 == 0))
                     flushPendingAlertsIfAny(cfg)
                 }
                 pollCycle++
@@ -290,6 +294,10 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun <T> shouldFallbackToNextServer(res: ApiResult<T>): Boolean {
+        return res is ApiResult.NetworkError || (res is ApiResult.HttpError && res.code >= 500)
+    }
+
     private suspend fun <T> callAdminApiWithLanFallback(
         cfg: AppConfig,
         block: suspend (baseUrl: String) -> ApiResult<T>
@@ -298,99 +306,292 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         var lastResult: ApiResult<T> = ApiResult.NetworkError("Server tidak terjangkau")
         for (url in urls) {
             val res = block(url)
-            if (res !is ApiResult.NetworkError) return res
+            if (!shouldFallbackToNextServer(res)) return res
             lastResult = res
         }
         return lastResult
+    }
+
+    private val dummyTeacherIds = setOf("t_demo_siti", "t_demo_budi", "t_demo_dewi")
+
+    fun syncAllWithServer(forceMergeLocalToServer: Boolean = false, silent: Boolean = false) {
+        viewModelScope.launch {
+            val cfg = repository.getCurrentConfig()
+            syncAllWithServerInternal(cfg, forceMergeLocalToServer = forceMergeLocalToServer, silent = silent)
+        }
+    }
+
+    private suspend fun syncAllWithServerInternal(
+        cfg: AppConfig,
+        forceMergeLocalToServer: Boolean,
+        silent: Boolean
+    ): Boolean {
+        val cleanToken = cfg.casaOsApiToken.trim()
+        if (cleanToken.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    isSyncingWithServer = false,
+                    connectionState = ConnectionState.NOT_CONFIGURED,
+                    syncErrorMessage = "API Token Sekolah belum diisi · Buka Server & Sistem agar APK dan Web sinkron 2 arah.",
+                    statusBanner = if (silent) it.statusBanner else "Isi API Token Sekolah dulu di tab Server & Sistem agar sinkron ke Web"
+                )
+            }
+            return false
+        }
+        if (!silent) {
+            _uiState.update { it.copy(isSyncingWithServer = true) }
+        }
+        val nonDummyTeachers = cfg.teachers.filterNot { it.id in dummyTeacherIds }
+        val req = FullSyncRequest(
+            deviceId = cfg.deviceId,
+            roomName = cfg.roomName,
+            forceMerge = forceMergeLocalToServer,
+            pushLocalClasses = cfg.classRooms,
+            pushLocalTeachers = nonDummyTeachers
+        )
+        when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.fullSync(url, cleanToken, req) }) {
+            is ApiResult.Success -> {
+                val data = res.data
+                repository.applyServerSyncSnapshot(
+                    totpSecret = data.totpSecret.takeIf { TotpEngine.isValidSecret(it) },
+                    totpPeriodSeconds = data.totpPeriodSeconds.takeIf { it in 60..3600 },
+                    botUsername = data.botUsername,
+                    announcement = data.announcement,
+                    classes = data.classes,
+                    teachers = data.teachers
+                )
+                repository.setAdminTodoDone("todo_deploy_casaos", true)
+                if (data.botUsername.isNotBlank()) {
+                    repository.setAdminTodoDone("todo_telegram_bot", true)
+                }
+                _uiState.update {
+                    it.copy(
+                        isSyncingWithServer = false,
+                        connectionState = ConnectionState.ONLINE,
+                        syncErrorMessage = null,
+                        remoteDevices = data.devices,
+                        statusBanner = if (silent) it.statusBanner else {
+                            if (forceMergeLocalToServer) {
+                                "Sinkron 2 arah berhasil! ${data.classes.size} kelas & ${data.teachers.size} guru kini sama di APK & Web"
+                            } else {
+                                "Tersinkron ke Web CasaOS (${data.classes.size} kelas · ${data.teachers.size} guru)"
+                            }
+                        }
+                    )
+                }
+                return true
+            }
+            is ApiResult.HttpError -> {
+                if (res.code == 404) {
+                    return legacyFullSyncFallback(cfg, cleanToken, nonDummyTeachers, forceMergeLocalToServer, silent)
+                }
+                val errText = if (res.code == 401 || res.code == 403) {
+                    "API Token Sekolah ditolak server (HTTP ${res.code}) · Periksa token di tab Server & Sistem"
+                } else {
+                    "Gagal sinkron dengan Web CasaOS (HTTP ${res.code})"
+                }
+                _uiState.update {
+                    it.copy(
+                        isSyncingWithServer = false,
+                        connectionState = ConnectionState.OFFLINE,
+                        syncErrorMessage = errText,
+                        statusBanner = if (silent) it.statusBanner else errText
+                    )
+                }
+                return false
+            }
+            is ApiResult.NetworkError -> {
+                val errText = "Server CasaOS tidak terjangkau · Cek Wi-Fi sekolah / internet"
+                _uiState.update {
+                    it.copy(
+                        isSyncingWithServer = false,
+                        connectionState = ConnectionState.OFFLINE,
+                        syncErrorMessage = errText,
+                        statusBanner = if (silent) it.statusBanner else errText
+                    )
+                }
+                return false
+            }
+        }
+    }
+
+    /**
+     * Backward-compatible fallback if CasaOS server.js hasn't been updated to /api/sync yet.
+     */
+    private suspend fun legacyFullSyncFallback(
+        cfg: AppConfig,
+        cleanToken: String,
+        nonDummyTeachers: List<TeacherEntry>,
+        forceMergeLocalToServer: Boolean,
+        silent: Boolean
+    ): Boolean {
+        val pairRes = callAdminApiWithLanFallback(cfg) { url -> apiClient.pairDevice(url, cleanToken, cfg.roomName) }
+        if (pairRes is ApiResult.HttpError) {
+            val errText = "API Token Sekolah ditolak server (HTTP ${pairRes.code}) · Periksa token di tab Server & Sistem"
+            _uiState.update {
+                it.copy(
+                    isSyncingWithServer = false,
+                    connectionState = ConnectionState.OFFLINE,
+                    syncErrorMessage = errText,
+                    statusBanner = if (silent) it.statusBanner else errText
+                )
+            }
+            return false
+        }
+        if (pairRes !is ApiResult.Success) {
+            _uiState.update {
+                it.copy(
+                    isSyncingWithServer = false,
+                    connectionState = ConnectionState.OFFLINE,
+                    syncErrorMessage = "Server CasaOS tidak terjangkau · Cek Wi-Fi / internet",
+                    statusBanner = if (silent) it.statusBanner else "Server CasaOS tidak terjangkau"
+                )
+            }
+            return false
+        }
+
+        if (forceMergeLocalToServer || pairRes.data.classes.isEmpty()) {
+            cfg.classRooms.forEach { cls ->
+                callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertClass(url, cleanToken, cls) }
+            }
+        }
+        if (forceMergeLocalToServer || pairRes.data.teachers.isEmpty()) {
+            nonDummyTeachers.forEach { teacher ->
+                callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertTeacher(url, cleanToken, teacher) }
+            }
+        }
+
+        val classesRes = callAdminApiWithLanFallback(cfg) { url -> apiClient.fetchClasses(url, cleanToken) }
+        val teachersRes = callAdminApiWithLanFallback(cfg) { url -> apiClient.fetchTeachers(url, cleanToken) }
+        val devicesRes = callAdminApiWithLanFallback(cfg) { url -> apiClient.fetchDevices(url, cleanToken) }
+        val healthRes = callAdminApiWithLanFallback(cfg) { url -> apiClient.pingHealth(url, cleanToken) }
+
+        val finalClasses = (classesRes as? ApiResult.Success)?.data?.classes ?: pairRes.data.classes
+        val finalTeachers = (teachersRes as? ApiResult.Success)?.data?.teachers ?: pairRes.data.teachers
+        val finalDevices = (devicesRes as? ApiResult.Success)?.data?.devices ?: _uiState.value.remoteDevices
+        val finalAnn = (healthRes as? ApiResult.Success)?.data?.announcement
+
+        repository.applyServerSyncSnapshot(
+            totpSecret = pairRes.data.totpSecret.takeIf { TotpEngine.isValidSecret(it) },
+            totpPeriodSeconds = pairRes.data.totpPeriodSeconds.takeIf { it in 60..3600 },
+            botUsername = pairRes.data.botUsername,
+            announcement = finalAnn,
+            classes = finalClasses,
+            teachers = finalTeachers
+        )
+        repository.setAdminTodoDone("todo_deploy_casaos", true)
+        _uiState.update {
+            it.copy(
+                isSyncingWithServer = false,
+                connectionState = ConnectionState.ONLINE,
+                syncErrorMessage = null,
+                remoteDevices = finalDevices,
+                statusBanner = if (silent) it.statusBanner else "Tersinkron ke Web CasaOS (${finalClasses.size} kelas · ${finalTeachers.size} guru)"
+            )
+        }
+        return true
     }
 
     private var lastObservedRemoteLockAt: Long = 0L
     private var lastObservedRemoteUnlockAt: Long = 0L
 
     private suspend fun pollCasaOsServer(config: AppConfig, syncRoster: Boolean) {
-        if (config.role == AppRole.IFP) {
+        if (config.role == AppRole.IFP || _uiState.value.showAdminSettings) {
+            if (config.casaOsApiToken.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        connectionState = ConnectionState.NOT_CONFIGURED,
+                        syncErrorMessage = "API Token Sekolah belum diisi · Buka Server & Sistem agar sinkron ke Web CasaOS."
+                    )
+                }
+                return
+            }
             when (
                 val res = callAdminApiWithLanFallback(config) { url ->
-                    apiClient.fetchDeviceStatus(url, config.casaOsApiToken, config.deviceId)
+                    apiClient.fetchDeviceStatus(url, config.casaOsApiToken, config.deviceId, config.roomName)
                 }
             ) {
                 is ApiResult.Success -> {
-                    _uiState.update { it.copy(connectionState = ConnectionState.ONLINE) }
+                    _uiState.update { it.copy(connectionState = ConnectionState.ONLINE, syncErrorMessage = null) }
                     val remote = res.data
                     val remoteAnn = remote.announcement?.trim()
                     if (!remoteAnn.isNullOrBlank() && remoteAnn != config.schoolAnnouncement) {
                         repository.setSchoolAnnouncement(remoteAnn)
                     }
-                    if (config.isLocked && remote.locked && remote.updatedAtMillis > lastObservedRemoteLockAt) {
-                        lastObservedRemoteLockAt = remote.updatedAtMillis
-                    }
-                    if (config.isLocked && !remote.locked && remote.updatedAtMillis > lastObservedRemoteUnlockAt) {
-                        val validExpiry = remote.expiresAtMillis
-                        if (validExpiry == 0L || validExpiry > System.currentTimeMillis()) {
-                            lastObservedRemoteUnlockAt = remote.updatedAtMillis
-                            val unlockSource = if (remote.source == "qr_scan" || remote.source == "telegram_qr") {
-                                UnlockSource.QR_SCAN
-                            } else {
-                                UnlockSource.ONLINE_CASAOS
-                            }
-                            val teacherLabel = remote.activeTeacherName.orEmpty()
-                            repository.unlockScreen(
-                                durationMinutes = config.defaultSessionMinutes,
-                                source = unlockSource,
-                                teacherName = teacherLabel,
-                                customExpiresAtMillis = if (validExpiry > 0L) validExpiry else null
-                            )
-                            _uiState.update {
-                                it.copy(
-                                    enteredToken = "",
-                                    tokenError = null,
-                                    statusBanner = if (teacherLabel.isNotBlank()) {
-                                        "Dibuka oleh $teacherLabel"
-                                    } else {
-                                        "Dibuka jarak jauh via CasaOS"
-                                    }
-                                )
-                            }
+                    if (config.role == AppRole.IFP && config.isSetupComplete) {
+                        if (config.isLocked && remote.locked && remote.updatedAtMillis > lastObservedRemoteLockAt) {
+                            lastObservedRemoteLockAt = remote.updatedAtMillis
                         }
-                    } else if (!config.isLocked && remote.locked && remote.updatedAtMillis > lastObservedRemoteLockAt) {
-                        lastObservedRemoteLockAt = remote.updatedAtMillis
-                        val isExplicitRemoteLock = remote.source == "remote_lock" ||
-                            remote.source == "web_teacher_lock" ||
-                            remote.source == "teacher_finish" ||
-                            remote.source == "telegram_lock" ||
-                            remote.source == "emergency_lock_all" ||
-                            remote.source == "telegram_lock_all" ||
-                            remote.source == "web_lock_all" ||
-                            remote.source == "web_admin"
-                        if (config.unlockSource == UnlockSource.ONLINE_CASAOS ||
-                            config.unlockSource == UnlockSource.QR_SCAN ||
-                            isExplicitRemoteLock
-                        ) {
-                            repository.lockScreen()
-                            _uiState.update {
-                                it.copy(statusBanner = "Dikunci jarak jauh via CasaOS")
+                        if (config.isLocked && !remote.locked && remote.updatedAtMillis > lastObservedRemoteUnlockAt) {
+                            val validExpiry = remote.expiresAtMillis
+                            if (validExpiry == 0L || validExpiry > System.currentTimeMillis()) {
+                                lastObservedRemoteUnlockAt = remote.updatedAtMillis
+                                val unlockSource = if (remote.source == "qr_scan" || remote.source == "telegram_qr") {
+                                    UnlockSource.QR_SCAN
+                                } else {
+                                    UnlockSource.ONLINE_CASAOS
+                                }
+                                val teacherLabel = remote.activeTeacherName.orEmpty()
+                                repository.unlockScreen(
+                                    durationMinutes = config.defaultSessionMinutes,
+                                    source = unlockSource,
+                                    teacherName = teacherLabel,
+                                    customExpiresAtMillis = if (validExpiry > 0L) validExpiry else null
+                                )
+                                _uiState.update {
+                                    it.copy(
+                                        enteredToken = "",
+                                        tokenError = null,
+                                        statusBanner = if (teacherLabel.isNotBlank()) {
+                                            "Dibuka oleh $teacherLabel"
+                                        } else {
+                                            "Dibuka jarak jauh via CasaOS"
+                                        }
+                                    )
+                                }
+                            }
+                        } else if (!config.isLocked && remote.locked && remote.updatedAtMillis > lastObservedRemoteLockAt) {
+                            lastObservedRemoteLockAt = remote.updatedAtMillis
+                            val isExplicitRemoteLock = remote.source == "remote_lock" ||
+                                remote.source == "web_teacher_lock" ||
+                                remote.source == "teacher_finish" ||
+                                remote.source == "telegram_lock" ||
+                                remote.source == "emergency_lock_all" ||
+                                remote.source == "telegram_lock_all" ||
+                                remote.source == "web_lock_all" ||
+                                remote.source == "web_admin"
+                            if (config.unlockSource == UnlockSource.ONLINE_CASAOS ||
+                                config.unlockSource == UnlockSource.QR_SCAN ||
+                                isExplicitRemoteLock
+                            ) {
+                                repository.lockScreen()
+                                _uiState.update {
+                                    it.copy(statusBanner = "Dikunci jarak jauh via CasaOS")
+                                }
                             }
                         }
                     }
 
-                    // Keep local offline teacher & class cache synced with CasaOS
+                    // Keep local classes, teachers, devices, TOTP secret & announcement synced with CasaOS
                     if (syncRoster) {
-                        val rosterRes = callAdminApiWithLanFallback(config) { url ->
-                            apiClient.fetchTeachers(url, config.casaOsApiToken)
-                        }
-                        if (rosterRes is ApiResult.Success && rosterRes.data.teachers.isNotEmpty()) {
-                            repository.replaceTeachersCache(rosterRes.data.teachers)
-                        }
-                        val classRes = callAdminApiWithLanFallback(config) { url ->
-                            apiClient.fetchClasses(url, config.casaOsApiToken)
-                        }
-                        if (classRes is ApiResult.Success && classRes.data.classes.isNotEmpty()) {
-                            repository.replaceClassRoomsCache(classRes.data.classes)
-                        }
+                        syncAllWithServerInternal(config, forceMergeLocalToServer = false, silent = true)
                     }
                 }
-                is ApiResult.HttpError, is ApiResult.NetworkError -> {
-                    _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE) }
+                is ApiResult.HttpError -> {
+                    val errText = if (res.code == 401 || res.code == 403) {
+                        "API Token Sekolah ditolak server (HTTP ${res.code}) · Periksa token di Server & Sistem"
+                    } else {
+                        "Server CasaOS merespons error HTTP ${res.code}"
+                    }
+                    _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE, syncErrorMessage = errText) }
+                }
+                is ApiResult.NetworkError -> {
+                    _uiState.update {
+                        it.copy(
+                            connectionState = ConnectionState.OFFLINE,
+                            syncErrorMessage = "Server CasaOS tidak terjangkau · Cek Wi-Fi / internet"
+                        )
+                    }
                 }
             }
         } else {
@@ -571,14 +772,27 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             val entry = ClassRoomEntry(id = id, name = cleanName)
             repository.upsertClassRoom(entry)
             val cfg = repository.getCurrentConfig()
-            var note = "tersimpan lokal"
-            if (cfg.casaOsApiToken.isNotBlank()) {
-                val res = callAdminApiWithLanFallback(cfg) { url ->
-                    apiClient.upsertClass(url, cfg.casaOsApiToken, entry)
+            val note = if (cfg.casaOsApiToken.isBlank()) {
+                _uiState.update {
+                    it.copy(syncErrorMessage = "API Token Sekolah belum diisi · Kelas baru belum terkirim ke Web CasaOS.")
                 }
-                if (res is ApiResult.Success) {
-                    repository.replaceClassRoomsCache(res.data.classes)
-                    note = "tersinkron ke CasaOS"
+                "tersimpan lokal · isi API Token di Server & Sistem agar sinkron ke Web"
+            } else {
+                when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertClass(url, cfg.casaOsApiToken, entry) }) {
+                    is ApiResult.Success -> {
+                        repository.replaceClassRoomsCache(res.data.classes)
+                        _uiState.update { it.copy(connectionState = ConnectionState.ONLINE, syncErrorMessage = null) }
+                        "tersinkron ke Web CasaOS"
+                    }
+                    is ApiResult.HttpError -> {
+                        val msg = "API Token ditolak server (HTTP ${res.code})"
+                        _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE, syncErrorMessage = msg) }
+                        "tersimpan lokal · $msg"
+                    }
+                    is ApiResult.NetworkError -> {
+                        _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE) }
+                        "tersimpan lokal · server CasaOS offline"
+                    }
                 }
             }
             _uiState.update { it.copy(statusBanner = "Kelas $cleanName ditambahkan ($note)") }
@@ -589,18 +803,38 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.removeClassRoom(entry.id)
             val cfg = repository.getCurrentConfig()
-            if (cfg.casaOsApiToken.isNotBlank()) {
-                callAdminApiWithLanFallback(cfg) { url ->
-                    apiClient.deleteClass(url, cfg.casaOsApiToken, entry.id)
+            val note = if (cfg.casaOsApiToken.isNotBlank()) {
+                when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.deleteClass(url, cfg.casaOsApiToken, entry.id) }) {
+                    is ApiResult.Success -> {
+                        repository.replaceClassRoomsCache(res.data.classes)
+                        " · tersinkron ke Web"
+                    }
+                    is ApiResult.HttpError -> " · gagal hapus di Web (HTTP ${res.code})"
+                    is ApiResult.NetworkError -> " · hapus lokal (server offline)"
                 }
+            } else {
+                " · hapus lokal (API Token belum diisi)"
             }
-            _uiState.update { it.copy(statusBanner = "Kelas ${entry.name} dihapus") }
+            _uiState.update { it.copy(statusBanner = "Kelas ${entry.name} dihapus$note") }
         }
     }
 
     fun selectActiveClassRoom(entry: ClassRoomEntry) {
         viewModelScope.launch {
             repository.selectActiveClassRoom(entry)
+            val cfg = repository.getCurrentConfig()
+            if (cfg.casaOsApiToken.isNotBlank()) {
+                val pairRes = callAdminApiWithLanFallback(cfg) { url ->
+                    apiClient.pairDevice(url, cfg.casaOsApiToken, entry.name)
+                }
+                if (pairRes is ApiResult.Success) {
+                    repository.applyServerSyncSnapshot(
+                        totpSecret = pairRes.data.totpSecret.takeIf { TotpEngine.isValidSecret(it) },
+                        totpPeriodSeconds = pairRes.data.totpPeriodSeconds.takeIf { it in 60..3600 },
+                        botUsername = pairRes.data.botUsername
+                    )
+                }
+            }
             _uiState.update {
                 it.copy(
                     selectedTargetDeviceId = entry.id,
@@ -611,22 +845,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun syncClassesFromServer() {
-        viewModelScope.launch {
-            val cfg = repository.getCurrentConfig()
-            when (
-                val res = callAdminApiWithLanFallback(cfg) { url ->
-                    apiClient.fetchClasses(url, cfg.casaOsApiToken)
-                }
-            ) {
-                is ApiResult.Success -> {
-                    repository.replaceClassRoomsCache(res.data.classes)
-                    _uiState.update { it.copy(statusBanner = "Sinkronisasi ${res.data.classes.size} kelas dari CasaOS") }
-                }
-                else -> {
-                    _uiState.update { it.copy(statusBanner = "Gagal sinkron kelas · Cek koneksi & API Token") }
-                }
-            }
-        }
+        syncAllWithServer(forceMergeLocalToServer = false, silent = false)
     }
 
     fun importClassesFromUri(uri: Uri) {
@@ -652,17 +871,21 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             val count = repository.upsertClassRoomsBulk(entries)
             val cfg = repository.getCurrentConfig()
             var synced = 0
+            var authErrorCode: Int? = null
             if (cfg.casaOsApiToken.isNotBlank()) {
                 entries.forEach { entry ->
-                    val res = callAdminApiWithLanFallback(cfg) { url ->
-                        apiClient.upsertClass(url, cfg.casaOsApiToken, entry)
-                    }
-                    if (res is ApiResult.Success) {
-                        synced++
+                    when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertClass(url, cfg.casaOsApiToken, entry) }) {
+                        is ApiResult.Success -> synced++
+                        is ApiResult.HttpError -> authErrorCode = res.code
+                        is ApiResult.NetworkError -> Unit
                     }
                 }
             }
-            val note = if (cfg.casaOsApiToken.isNotBlank()) " · $synced tersinkron ke CasaOS" else ""
+            val note = when {
+                cfg.casaOsApiToken.isBlank() -> " · tersimpan lokal (isi API Token di Server & Sistem agar sinkron ke Web)"
+                authErrorCode != null -> " · gagal kirim ke Web (HTTP $authErrorCode, cek API Token)"
+                else -> " · $synced tersinkron ke Web CasaOS"
+            }
             _uiState.update { it.copy(statusBanner = "Berhasil impor $count kelas dari Excel$note") }
         }
     }
@@ -703,17 +926,26 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             }
             val count = repository.upsertTeachersBulk(entries)
             val cfg = repository.getCurrentConfig()
+            var synced = 0
+            var authErrorCode: Int? = null
             if (cfg.casaOsApiToken.isNotBlank()) {
                 entries.forEach { entry ->
-                    callAdminApiWithLanFallback(cfg) { url ->
-                        apiClient.upsertTeacher(url, cfg.casaOsApiToken, entry)
+                    when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertTeacher(url, cfg.casaOsApiToken, entry) }) {
+                        is ApiResult.Success -> synced++
+                        is ApiResult.HttpError -> authErrorCode = res.code
+                        is ApiResult.NetworkError -> Unit
                     }
                 }
+            }
+            val note = when {
+                cfg.casaOsApiToken.isBlank() -> " (lokal · isi API Token agar sinkron ke Web)"
+                authErrorCode != null -> " (gagal kirim ke Web: HTTP $authErrorCode)"
+                else -> " · $synced tersinkron ke Web CasaOS"
             }
             _uiState.update {
                 it.copy(
                     importedTeacherSummary = summaryLines.joinToString("\n"),
-                    statusBanner = "Berhasil impor $count guru dari Excel"
+                    statusBanner = "Berhasil impor $count guru dari Excel$note"
                 )
             }
         }
@@ -732,10 +964,13 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
 
     private fun teacherServerCandidates(cfg: AppConfig): List<String> {
         val primary = cfg.casaOsUrl.trim().trimEnd('/').ifBlank { DEFAULT_SCHOOL_SERVER_URL }
-        return if (primary.equals(DEFAULT_SCHOOL_SERVER_URL, ignoreCase = true)) {
-            listOf(primary, DEFAULT_LAN_FALLBACK_URL)
-        } else {
-            listOf(primary)
+        return when {
+            primary.equals(DEFAULT_SCHOOL_SERVER_URL, ignoreCase = true) ->
+                listOf(primary, DEFAULT_LAN_FALLBACK_URL)
+            primary.equals(DEFAULT_LAN_FALLBACK_URL, ignoreCase = true) ->
+                listOf(primary, DEFAULT_SCHOOL_SERVER_URL)
+            else ->
+                listOf(primary, DEFAULT_LAN_FALLBACK_URL, DEFAULT_SCHOOL_SERVER_URL).distinct()
         }
     }
 
@@ -748,7 +983,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         var lastResult: ApiResult<T> = ApiResult.NetworkError("Server belum diatur")
         for (url in urls) {
             val res = block(url, token)
-            if (res !is ApiResult.NetworkError) return res
+            if (!shouldFallbackToNextServer(res)) return res
             lastResult = res
         }
         return lastResult
@@ -1504,12 +1739,23 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             )
             repository.upsertTeacher(entry)
             val cfg = repository.getCurrentConfig()
-            var syncNote = "Tersimpan lokal"
-            if (cfg.casaOsApiToken.isNotBlank()) {
-                val res = callAdminApiWithLanFallback(cfg) { url ->
-                    apiClient.upsertTeacher(url, cfg.casaOsApiToken, entry)
+            val syncNote = if (cfg.casaOsApiToken.isBlank()) {
+                _uiState.update { it.copy(syncErrorMessage = "API Token Sekolah belum diisi · Guru baru belum terkirim ke Web.") }
+                "Tersimpan lokal (API Token belum diisi)"
+            } else {
+                when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertTeacher(url, cfg.casaOsApiToken, entry) }) {
+                    is ApiResult.Success -> {
+                        repository.replaceTeachersCache(res.data.teachers)
+                        _uiState.update { it.copy(connectionState = ConnectionState.ONLINE, syncErrorMessage = null) }
+                        "Tersinkron ke Web CasaOS"
+                    }
+                    is ApiResult.HttpError -> {
+                        val msg = "API Token ditolak (HTTP ${res.code})"
+                        _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE, syncErrorMessage = msg) }
+                        "Tersimpan lokal ($msg)"
+                    }
+                    is ApiResult.NetworkError -> "Tersimpan lokal (CasaOS offline)"
                 }
-                syncNote = if (res is ApiResult.Success) "Tersinkron ke CasaOS" else "Tersimpan lokal (CasaOS offline)"
             }
             val expLabel = if (guestMinutes > 0) {
                 val durationLabel = formatEmergencyDuration(guestMinutes)
@@ -1562,12 +1808,17 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             )
             repository.upsertTeacher(updated)
             val cfg = repository.getCurrentConfig()
-            var syncNote = "Tersimpan lokal"
-            if (cfg.casaOsApiToken.isNotBlank()) {
-                val res = callAdminApiWithLanFallback(cfg) { url ->
-                    apiClient.upsertTeacher(url, cfg.casaOsApiToken, updated)
+            val syncNote = if (cfg.casaOsApiToken.isBlank()) {
+                "Tersimpan lokal (API Token belum diisi)"
+            } else {
+                when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertTeacher(url, cfg.casaOsApiToken, updated) }) {
+                    is ApiResult.Success -> {
+                        repository.replaceTeachersCache(res.data.teachers)
+                        "Tersinkron ke Web CasaOS"
+                    }
+                    is ApiResult.HttpError -> "Tersimpan lokal (HTTP ${res.code}, cek API Token)"
+                    is ApiResult.NetworkError -> "Tersimpan lokal (CasaOS offline)"
                 }
-                syncNote = if (res is ApiResult.Success) "Tersinkron ke CasaOS" else "Tersimpan lokal (CasaOS offline)"
             }
             _uiState.update {
                 it.copy(
@@ -1587,32 +1838,24 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.removeTeacher(teacher.id)
             val cfg = repository.getCurrentConfig()
-            if (cfg.casaOsApiToken.isNotBlank()) {
-                callAdminApiWithLanFallback(cfg) { url ->
-                    apiClient.deleteTeacher(url, cfg.casaOsApiToken, teacher.id)
+            val note = if (cfg.casaOsApiToken.isNotBlank()) {
+                when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.deleteTeacher(url, cfg.casaOsApiToken, teacher.id) }) {
+                    is ApiResult.Success -> {
+                        repository.replaceTeachersCache(res.data.teachers)
+                        " · tersinkron ke Web"
+                    }
+                    is ApiResult.HttpError -> " · gagal hapus di Web (HTTP ${res.code})"
+                    is ApiResult.NetworkError -> " · hapus lokal (server offline)"
                 }
+            } else {
+                " · hapus lokal (API Token belum diisi)"
             }
-            _uiState.update { it.copy(statusBanner = "${teacher.name} dihapus dari daftar guru") }
+            _uiState.update { it.copy(statusBanner = "${teacher.name} dihapus$note") }
         }
     }
 
     fun syncTeachersFromServer() {
-        viewModelScope.launch {
-            val cfg = repository.getCurrentConfig()
-            when (
-                val res = callAdminApiWithLanFallback(cfg) { url ->
-                    apiClient.fetchTeachers(url, cfg.casaOsApiToken)
-                }
-            ) {
-                is ApiResult.Success -> {
-                    repository.replaceTeachersCache(res.data.teachers)
-                    _uiState.update { it.copy(statusBanner = "Sinkronisasi ${res.data.teachers.size} guru dari CasaOS") }
-                }
-                else -> {
-                    _uiState.update { it.copy(statusBanner = "Gagal sinkron guru · Cek koneksi & API Token") }
-                }
-            }
-        }
+        syncAllWithServer(forceMergeLocalToServer = false, silent = false)
     }
 
     fun dismissIssuedTokenBanner() {
@@ -1659,6 +1902,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         connectionTestMessage = null
                     )
                 }
+                syncAllWithServerInternal(repository.getCurrentConfig(), forceMergeLocalToServer = false, silent = true)
             } else {
                 reportOrQueueAlert(
                     type = "ADMIN_PIN_FAILED",
@@ -1727,11 +1971,23 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             if (telegramBotUsername.isNotBlank()) {
                 repository.setAdminTodoDone("todo_telegram_bot", true)
             }
+            val updatedCfg = repository.getCurrentConfig()
+            val synced = if (updatedCfg.casaOsApiToken.isNotBlank() && updatedCfg.casaOsUrl.isNotBlank()) {
+                syncAllWithServerInternal(updatedCfg, forceMergeLocalToServer = false, silent = false)
+            } else {
+                false
+            }
             _uiState.update {
                 it.copy(
                     showAdminSettings = false,
                     selectedTargetDeviceId = deviceId.trim().uppercase().ifBlank { "X-FARMASI-1" },
-                    statusBanner = "Pengaturan disimpan"
+                    statusBanner = if (synced) {
+                        it.statusBanner ?: "Pengaturan disimpan & tersinkron ke Web CasaOS"
+                    } else if (updatedCfg.casaOsApiToken.isBlank()) {
+                        "Pengaturan tersimpan lokal (API Token belum diisi)"
+                    } else {
+                        it.statusBanner ?: "Pengaturan tersimpan (belum terhubung ke server)"
+                    }
                 )
             }
         }
@@ -1746,18 +2002,19 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
             _uiState.update { it.copy(isTestingConnection = true, connectionTestMessage = null) }
-            val health = apiClient.pingHealth(url, apiToken)
+            val probeCfg = repository.getCurrentConfig().copy(casaOsUrl = url.trim().trimEnd('/'))
+            val health = callAdminApiWithLanFallback(probeCfg) { target -> apiClient.pingHealth(target, apiToken) }
             val msg = when (health) {
                 is ApiResult.Success -> {
                     val botNote = health.data.botUsername?.takeIf { it.isNotBlank() }?.let { " · Bot @$it" }.orEmpty()
-                    val authCheck = apiClient.fetchTeachers(url, apiToken)
+                    val authCheck = callAdminApiWithLanFallback(probeCfg) { target -> apiClient.fetchTeachers(target, apiToken) }
                     when (authCheck) {
                         is ApiResult.Success -> {
                             repository.setAdminTodoDone("todo_deploy_casaos", true)
                             if (!health.data.botUsername.isNullOrBlank()) {
                                 repository.setAdminTodoDone("todo_telegram_bot", true)
                             }
-                            "Terhubung ke ${health.data.server ?: "CasaOS"} · Token Admin valid$botNote!"
+                            "Terhubung ke ${health.data.server ?: "CasaOS"} · Token Admin valid$botNote! Tekan Simpan Pengaturan untuk sinkron penuh."
                         }
                         is ApiResult.HttpError -> "Server aktif, tetapi API Token Admin salah (HTTP ${authCheck.code})"
                         is ApiResult.NetworkError -> "Terhubung ke ${health.data.server ?: "CasaOS"}$botNote!"

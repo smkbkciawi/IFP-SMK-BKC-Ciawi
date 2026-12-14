@@ -127,6 +127,29 @@ data class PairResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class FullSyncRequest(
+    val deviceId: String = "",
+    val roomName: String = "",
+    val forceMerge: Boolean = false,
+    val pushLocalClasses: List<ClassRoomEntry> = emptyList(),
+    val pushLocalTeachers: List<TeacherEntry> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class FullSyncResponse(
+    val synced: Boolean = false,
+    val deviceId: String = "",
+    val roomName: String = "",
+    val totpSecret: String = "",
+    val totpPeriodSeconds: Int = 900,
+    val botUsername: String = "",
+    val announcement: String = "",
+    val classes: List<ClassRoomEntry> = emptyList(),
+    val teachers: List<TeacherEntry> = emptyList(),
+    val devices: List<DeviceStatusDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
 data class DeviceStatusDto(
     val deviceId: String = "",
     val roomName: String? = null,

@@ -134,6 +134,7 @@ fun AdminSettingsScreen(
     onDeleteClassRoom: (ClassRoomEntry) -> Unit,
     onSelectActiveClassRoom: (ClassRoomEntry) -> Unit,
     onSyncClassesFromServer: () -> Unit,
+    onSyncTwoWay: (forceMerge: Boolean) -> Unit,
     onImportClassesUri: (Uri) -> Unit,
     onAddTeacher: (name: String, username: String, telegramUserId: String, guestMinutes: Int) -> Unit,
     onImportTeachersUri: (Uri) -> Unit,
@@ -224,6 +225,62 @@ fun AdminSettingsScreen(
                             .padding(horizontal = if (isWide) 20.dp else 14.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
+                        val needsTokenSetup = uiState.config.casaOsApiToken.isBlank()
+                        val syncErr = uiState.syncErrorMessage
+                        if (needsTokenSetup || !syncErr.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFFEE2E2),
+                                border = BorderStroke(1.dp, AdminLteDanger),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudOff,
+                                        contentDescription = null,
+                                        tint = AdminLteDanger,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (needsTokenSetup) {
+                                                "Belum Tersinkron ke Web CasaOS"
+                                            } else {
+                                                "Sinkronisasi Web Terganggu"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AdminLteDanger
+                                        )
+                                        Text(
+                                            text = syncErr ?: "Masukkan API Token Sekolah di menu Server & Sistem agar data kelas & guru otomatis sinkron 2 arah.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = AdminLteInk
+                                        )
+                                    }
+                                    if (selectedSection != AdminLteSection.SERVER) {
+                                        Button(
+                                            onClick = { selectedSection = AdminLteSection.SERVER },
+                                            colors = ButtonDefaults.buttonColors(containerColor = AdminLteDanger),
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("admin_fix_sync_banner_button")
+                                        ) {
+                                            Text("Atur Token", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         when (selectedSection) {
                             AdminLteSection.DASHBOARD -> {
                                 AdminDashboardTab(
@@ -255,6 +312,7 @@ fun AdminSettingsScreen(
                                             null
                                         )
                                     },
+                                    onSyncTwoWay = onSyncTwoWay,
                                     onNavigate = { selectedSection = it }
                                 )
                             }
@@ -266,7 +324,8 @@ fun AdminSettingsScreen(
                                     onImportClassesXlsx = { importClassesLauncher.launch(excelMimeTypes) },
                                     onDeleteClassRoom = onDeleteClassRoom,
                                     onSelectActiveClassRoom = onSelectActiveClassRoom,
-                                    onSyncClassesFromServer = onSyncClassesFromServer
+                                    onSyncClassesFromServer = onSyncClassesFromServer,
+                                    onSyncTwoWay = onSyncTwoWay
                                 )
                             }
                             AdminLteSection.TEACHERS -> {
@@ -291,6 +350,7 @@ fun AdminSettingsScreen(
                                     isWide = isWide,
                                     onGenerateFreshSecret = onGenerateFreshSecret,
                                     onTestConnection = onTestConnection,
+                                    onSyncTwoWay = onSyncTwoWay,
                                     onSetLockOnScreenOff = onSetLockOnScreenOff,
                                     onReleaseKioskMaintenance = onReleaseKioskMaintenance,
                                     onReapplyKioskHardening = onReapplyKioskHardening,
@@ -368,6 +428,7 @@ private fun AdminDashboardTab(
     onDismissIssuedToken: () -> Unit,
     onShowMessage: (String) -> Unit,
     onQuickSwitchRole: (AppRole) -> Unit,
+    onSyncTwoWay: (forceMerge: Boolean) -> Unit,
     onNavigate: (AdminLteSection) -> Unit
 ) {
     val context = LocalContext.current
@@ -467,7 +528,26 @@ private fun AdminDashboardTab(
     // Active Device & Quick Role Card
     AdminLteCard(
         title = "Perangkat Ini",
-        accentColor = AdminLteSidebarActive
+        accentColor = AdminLteSidebarActive,
+        trailing = {
+            OutlinedButton(
+                onClick = { onSyncTwoWay(true) },
+                enabled = !uiState.isSyncingWithServer,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("admin_dashboard_sync_now_button")
+            ) {
+                if (uiState.isSyncingWithServer) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                }
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Sinkron Web", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            }
+        }
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1069,7 +1149,8 @@ private fun AdminClassesTab(
     onImportClassesXlsx: () -> Unit,
     onDeleteClassRoom: (ClassRoomEntry) -> Unit,
     onSelectActiveClassRoom: (ClassRoomEntry) -> Unit,
-    onSyncClassesFromServer: () -> Unit
+    onSyncClassesFromServer: () -> Unit,
+    onSyncTwoWay: (forceMerge: Boolean) -> Unit
 ) {
     var newClassName by remember { mutableStateOf("") }
     val cfg = uiState.config
@@ -1174,6 +1255,24 @@ private fun AdminClassesTab(
             Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.size(8.dp))
             Text("Impor Daftar Kelas dari Excel (.xlsx)")
+        }
+        OutlinedButton(
+            onClick = { onSyncTwoWay(true) },
+            enabled = !uiState.isSyncingWithServer,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("admin_classes_merge_sync_button")
+        ) {
+            if (uiState.isSyncingWithServer) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.size(8.dp))
+            Text("Sinkron 2 Arah (Gabung Data APK ↔ Web CasaOS)")
         }
         Text(
             text = "Format .xlsx: Kolom A = Nama Kelas (baris judul otomatis dilewati).",
@@ -1280,6 +1379,7 @@ private fun AdminServerTab(
     isWide: Boolean,
     onGenerateFreshSecret: () -> String,
     onTestConnection: (String, String) -> Unit,
+    onSyncTwoWay: (forceMerge: Boolean) -> Unit,
     onSetLockOnScreenOff: (Boolean) -> Unit,
     onReleaseKioskMaintenance: () -> Unit,
     onReapplyKioskHardening: () -> Unit,
@@ -1460,6 +1560,27 @@ private fun AdminServerTab(
                 fontWeight = FontWeight.SemiBold,
                 color = if (msg.startsWith("Terhubung")) AdminLteInfo else AdminLteDanger
             )
+        }
+
+        if (cfg.casaOsApiToken.isNotBlank()) {
+            OutlinedButton(
+                onClick = { onSyncTwoWay(true) },
+                enabled = !uiState.isSyncingWithServer,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("admin_server_sync_two_way_button")
+            ) {
+                if (uiState.isSyncingWithServer) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Sinkronkan 2 Arah Sekarang (APK ↔ Web CasaOS)")
+            }
         }
     }
 

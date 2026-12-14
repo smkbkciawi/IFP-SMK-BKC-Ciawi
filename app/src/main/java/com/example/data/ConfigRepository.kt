@@ -514,6 +514,41 @@ class ConfigRepository(private val context: Context) {
         }
     }
 
+    suspend fun applyServerSyncSnapshot(
+        totpSecret: String? = null,
+        totpPeriodSeconds: Int? = null,
+        botUsername: String? = null,
+        announcement: String? = null,
+        classes: List<ClassRoomEntry>? = null,
+        teachers: List<TeacherEntry>? = null
+    ) {
+        context.ifpGuardDataStore.edit { prefs ->
+            val normSecret = TotpEngine.normalizeSecret(totpSecret.orEmpty())
+            if (TotpEngine.isValidSecret(normSecret)) {
+                prefs[Keys.TOTP_SECRET] = normSecret
+            }
+            if (totpPeriodSeconds != null && totpPeriodSeconds in 60..3600) {
+                prefs[Keys.TOTP_PERIOD_SECONDS] = totpPeriodSeconds
+            }
+            if (botUsername != null) {
+                val cleanBot = sanitizeBotUsername(botUsername)
+                if (cleanBot.isNotBlank()) {
+                    prefs[Keys.TELEGRAM_BOT_USERNAME] = cleanBot
+                }
+            }
+            val cleanAnn = announcement?.trim()?.take(200).orEmpty()
+            if (cleanAnn.isNotBlank()) {
+                prefs[Keys.SCHOOL_ANNOUNCEMENT] = cleanAnn
+            }
+            if (classes != null) {
+                prefs[Keys.CLASSES_JSON] = classesAdapter.toJson(classes)
+            }
+            if (teachers != null) {
+                prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(teachers)
+            }
+        }
+    }
+
     suspend fun verifyOfflineTeacherToken(candidateCode: String, nowMillis: Long = System.currentTimeMillis()): TeacherEntry? {
         val teachers = getCurrentConfig().teachers
         return teachers.firstOrNull { teacher ->

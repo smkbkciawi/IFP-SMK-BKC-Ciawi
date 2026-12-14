@@ -195,6 +195,9 @@ private fun IfpGuardAppRoot(
                         onDeleteClassRoom = viewModel::deleteClassRoom,
                         onSelectActiveClassRoom = viewModel::selectActiveClassRoom,
                         onSyncClassesFromServer = viewModel::syncClassesFromServer,
+                        onSyncTwoWay = { forceMerge ->
+                            viewModel.syncAllWithServer(forceMergeLocalToServer = forceMerge, silent = false)
+                        },
                         onImportClassesUri = viewModel::importClassesFromUri,
                         onAddTeacher = viewModel::addTeacherWithToken,
                         onImportTeachersUri = viewModel::importTeachersFromUri,
