@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -93,17 +93,19 @@ fun TeacherRosterCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Group,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Daftar Guru & Token Akses",
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "${teachers.size} guru tersimpan (aktif online & cache offline)",
@@ -149,17 +151,18 @@ fun TeacherRosterCard(
                             Text(
                                 text = "Token Baru · ${lastIssuedToken.teacherName}",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
                             )
                             IconButton(
                                 onClick = onDismissIssuedToken,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "Tutup info token",
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -202,7 +205,8 @@ fun TeacherRosterCard(
                                 onShowMessage("Akun & token ${lastIssuedToken.teacherName} disalin")
                             },
                             modifier = Modifier
-                                .height(44.dp)
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .testTag("copy_issued_teacher_token_button")
                         ) {
                             Icon(
@@ -237,17 +241,18 @@ fun TeacherRosterCard(
                             Text(
                                 text = "Hasil Impor Excel Guru",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
                             )
                             IconButton(
                                 onClick = onDismissImportedSummary,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "Tutup hasil impor",
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -262,7 +267,9 @@ fun TeacherRosterCard(
                                 copyToClipboard(context, "Daftar Token Guru Excel", importedTeacherSummary)
                                 onShowMessage("Semua token guru hasil impor disalin")
                             },
-                            modifier = Modifier.height(44.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.size(8.dp))
@@ -344,7 +351,7 @@ fun TeacherRosterCard(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .heightIn(min = 50.dp)
                     .testTag("admin_add_teacher_button")
             ) {
                 Icon(
@@ -361,7 +368,7 @@ fun TeacherRosterCard(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("admin_import_teachers_xlsx_button")
             ) {
                 Icon(

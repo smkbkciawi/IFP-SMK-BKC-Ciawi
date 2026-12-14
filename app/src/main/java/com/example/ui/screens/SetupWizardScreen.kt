@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -81,6 +82,7 @@ fun SetupWizardScreen(
     onOpenAdmin: () -> Unit,
     onTeacherLogin: (username: String, password: String, rememberMe: Boolean) -> Unit,
     onClearTeacherLoginError: () -> Unit,
+    onFetchPairingClasses: (url: String, apiToken: String) -> Unit = { _, _ -> },
     onCompleteSimpleSetup: (
         role: AppRole,
         className: String,
@@ -101,6 +103,10 @@ fun SetupWizardScreen(
     }
     var useCustomClassInput by remember { mutableStateOf(false) }
     var classDropdownExpanded by remember { mutableStateOf(false) }
+    var apiTokenInput by remember(uiState.config.casaOsApiToken) {
+        mutableStateOf(uiState.config.casaOsApiToken)
+    }
+    var showApiToken by remember { mutableStateOf(false) }
     var adminPin by remember { mutableStateOf("") }
     var ifpValidationError by remember { mutableStateOf<String?>(null) }
 
@@ -462,6 +468,79 @@ fun SetupWizardScreen(
                                 }
                             }
 
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = apiTokenInput,
+                                    onValueChange = {
+                                        apiTokenInput = it.take(128)
+                                        ifpValidationError = null
+                                    },
+                                    label = { Text("API Token Sekolah (CasaOS)") },
+                                    placeholder = { Text("Tempel token dari terminal PuTTY server") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Key,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        IconButton(
+                                            onClick = { showApiToken = !showApiToken },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("setup_api_token_visibility_toggle")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (showApiToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showApiToken) "Sembunyikan API Token" else "Tampilkan API Token"
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (showApiToken) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    supportingText = {
+                                        Text("Otomatis sinkron ke ${uiState.config.casaOsUrl.ifBlank { "https://ifp.adminbkc.web.id" }} (kosongkan jika mode offline)")
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("setup_api_token_input")
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            onFetchPairingClasses(
+                                                uiState.config.casaOsUrl,
+                                                apiTokenInput.trim()
+                                            )
+                                        },
+                                        enabled = !uiState.isFetchingPairingClasses && apiTokenInput.isNotBlank(),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("setup_sync_classes_button")
+                                    ) {
+                                        if (uiState.isFetchingPairingClasses) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Sync,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.size(6.dp))
+                                        Text("Muat Daftar Kelas dari Server")
+                                    }
+                                }
+                            }
+
                             if (!useCustomClassInput) {
                                 ExposedDropdownMenuBox(
                                     expanded = classDropdownExpanded,
@@ -541,7 +620,9 @@ fun SetupWizardScreen(
                                 }
                             }
 
-                            val pinErrorText = ifpValidationError ?: uiState.pairingStatusMessage
+                            val statusOrErrorText = ifpValidationError ?: uiState.pairingStatusMessage
+                            val isStatusSuccess = ifpValidationError == null &&
+                                uiState.pairingStatusMessage?.startsWith("Terhubung!") == true
                             var showSetupAdminPin by remember { mutableStateOf(false) }
                             OutlinedTextField(
                                 value = adminPin,
@@ -567,9 +648,18 @@ fun SetupWizardScreen(
                                         )
                                     }
                                 },
-                                isError = pinErrorText != null,
-                                supportingText = pinErrorText?.let { err ->
-                                    { Text(err, color = MaterialTheme.colorScheme.error) }
+                                isError = statusOrErrorText != null && !isStatusSuccess,
+                                supportingText = statusOrErrorText?.let { msg ->
+                                    {
+                                        Text(
+                                            text = msg,
+                                            color = if (isStatusSuccess) {
+                                                MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            }
+                                        )
+                                    }
                                 } ?: if (hasDemoAccounts) {
                                     { Text("Gunakan PIN Admin (Demo: 1234)") }
                                 } else null,
@@ -593,7 +683,7 @@ fun SetupWizardScreen(
                                                 AppRole.IFP,
                                                 className,
                                                 uiState.config.casaOsUrl,
-                                                uiState.config.casaOsApiToken,
+                                                apiTokenInput.trim(),
                                                 adminPin
                                             )
                                         }
@@ -614,7 +704,11 @@ fun SetupWizardScreen(
                                     )
                                 } else {
                                     Text(
-                                        text = "Aktifkan Panel IFP",
+                                        text = if (apiTokenInput.isNotBlank()) {
+                                            "Aktifkan & Sinkronkan Panel IFP"
+                                        } else {
+                                            "Aktifkan Panel IFP"
+                                        },
                                         style = MaterialTheme.typography.titleMedium
                                     )
                                 }

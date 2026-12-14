@@ -225,6 +225,7 @@ private fun IfpGuardAppRoot(
                         onOpenAdmin = viewModel::openAdminPinDialog,
                         onTeacherLogin = viewModel::loginAsTeacher,
                         onClearTeacherLoginError = viewModel::clearTeacherLoginError,
+                        onFetchPairingClasses = viewModel::fetchClassesForPairing,
                         onCompleteSimpleSetup = viewModel::completeSimpleSetup
                     )
                 }

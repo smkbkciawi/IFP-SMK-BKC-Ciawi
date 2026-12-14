@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val IfpGuardColorScheme = lightColorScheme(
@@ -14,15 +15,23 @@ private val IfpGuardColorScheme = lightColorScheme(
     onPrimaryContainer = KencanaGoldOnContainer,
     secondary = CiawiRedSecondary,
     onSecondary = CiawiRedOnSecondary,
-    secondaryContainer = CiawiRedContainer,
-    onSecondaryContainer = CiawiRedOnContainer,
+    secondaryContainer = KencanaGoldContainer,
+    onSecondaryContainer = KencanaGoldOnContainer,
     tertiary = RoyalInfoBlue,
+    onTertiary = Color.White,
+    tertiaryContainer = RoyalInfoBlueContainer,
+    onTertiaryContainer = RoyalInfoBlueOnContainer,
     background = IvoryBg,
     onBackground = InkPrimary,
     surface = CreamSurface,
     onSurface = InkPrimary,
     surfaceVariant = CreamSurfaceElevated,
     onSurfaceVariant = InkSecondary,
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = IvoryBg,
+    surfaceContainer = CreamSurfaceElevated,
+    surfaceContainerHigh = Color(0xFFF2E8CE),
+    surfaceContainerHighest = Color(0xFFECE0BE),
     outline = GoldOutline,
     outlineVariant = GoldOutlineSubtle,
     error = DangerCrimson,

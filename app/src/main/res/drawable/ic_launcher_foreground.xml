@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ifp_guard_icon_fg"
+        android:drawable="@drawable/ifp_bkc_app_icon_1797213542797"
         android:gravity="center" />
 </layer-list>

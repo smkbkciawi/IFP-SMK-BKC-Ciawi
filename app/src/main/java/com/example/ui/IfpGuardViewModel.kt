@@ -424,16 +424,22 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
 
     fun fetchClassesForPairing(url: String, apiToken: String) {
         viewModelScope.launch {
-            if (!apiClient.isValidServerUrl(url)) {
+            val cleanUrl = url.trim().trimEnd('/').ifBlank { DEFAULT_SCHOOL_SERVER_URL }
+            if (!apiClient.isValidServerUrl(cleanUrl)) {
                 _uiState.update { it.copy(pairingStatusMessage = "URL harus diawali http:// atau https://") }
                 return@launch
             }
             _uiState.update { it.copy(isFetchingPairingClasses = true, pairingStatusMessage = null) }
-            when (val res = apiClient.fetchClasses(url, apiToken)) {
+            val existingCfg = repository.getCurrentConfig()
+            when (
+                val res = callAdminApiWithLanFallback(existingCfg.copy(casaOsUrl = cleanUrl)) { targetUrl ->
+                    apiClient.fetchClasses(targetUrl, apiToken.trim())
+                }
+            ) {
                 is ApiResult.Success -> {
                     val list = res.data.classes
                     val msg = if (list.isNotEmpty()) {
-                        "Terhubung! Pilih ${list.size} kelas dari CasaOS"
+                        "Terhubung! ${list.size} kelas berhasil dimuat dari CasaOS"
                     } else {
                         "Terhubung ke CasaOS · Ketik nama kelas baru"
                     }
@@ -449,7 +455,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     _uiState.update {
                         it.copy(
                             isFetchingPairingClasses = false,
-                            pairingStatusMessage = "Ditolak server (HTTP ${res.code}) · Cek API Token"
+                            pairingStatusMessage = "API Token Sekolah ditolak (HTTP ${res.code}) · Periksa token dari PuTTY"
                         )
                     }
                 }
@@ -457,7 +463,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     _uiState.update {
                         it.copy(
                             isFetchingPairingClasses = false,
-                            pairingStatusMessage = "CasaOS tidak terjangkau · Tetap bisa lanjut mode lokal"
+                            pairingStatusMessage = "Server CasaOS belum terjangkau · Tetap bisa lanjut mode lokal"
                         )
                     }
                 }
@@ -499,19 +505,32 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             var syncedClasses = _uiState.value.pairingClasses
             var syncedTeachers = emptyList<TeacherEntry>()
             var resolvedRoom = cleanClass
+            var pairedOnline = false
 
             if (cleanUrl.isNotBlank() && apiClient.isValidServerUrl(cleanUrl)) {
                 val pairRes = callAdminApiWithLanFallback(existingCfg.copy(casaOsUrl = cleanUrl)) { url ->
                     apiClient.pairDevice(url, cleanToken, cleanClass)
                 }
-                if (pairRes is ApiResult.Success && pairRes.data.paired) {
-                    val p = pairRes.data
-                    if (TotpEngine.isValidSecret(p.totpSecret)) resolvedSecret = p.totpSecret
-                    if (p.totpPeriodSeconds >= 60) resolvedPeriod = p.totpPeriodSeconds
-                    if (p.botUsername.isNotBlank()) resolvedBot = p.botUsername
-                    if (p.roomName.isNotBlank()) resolvedRoom = p.roomName
-                    if (p.classes.isNotEmpty()) syncedClasses = p.classes
-                    if (p.teachers.isNotEmpty()) syncedTeachers = p.teachers
+                when {
+                    pairRes is ApiResult.Success && pairRes.data.paired -> {
+                        val p = pairRes.data
+                        if (TotpEngine.isValidSecret(p.totpSecret)) resolvedSecret = p.totpSecret
+                        if (p.totpPeriodSeconds >= 60) resolvedPeriod = p.totpPeriodSeconds
+                        if (p.botUsername.isNotBlank()) resolvedBot = p.botUsername
+                        if (p.roomName.isNotBlank()) resolvedRoom = p.roomName
+                        if (p.classes.isNotEmpty()) syncedClasses = p.classes
+                        if (p.teachers.isNotEmpty()) syncedTeachers = p.teachers
+                        pairedOnline = true
+                    }
+                    pairRes is ApiResult.HttpError && cleanToken.isNotBlank() -> {
+                        _uiState.update {
+                            it.copy(
+                                isPairingSubmitting = false,
+                                pairingStatusMessage = "API Token Sekolah ditolak server (HTTP ${pairRes.code}) · Periksa kembali token dari CasaOS"
+                            )
+                        }
+                        return@launch
+                    }
                 }
             }
 
@@ -534,10 +553,10 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     pairingStatusMessage = null,
                     selectedTargetDeviceId = ConfigRepository.deriveDeviceIdFromClassName(resolvedRoom),
                     selectedUnlockDurationMinutes = existingCfg.defaultSessionMinutes.coerceAtLeast(0),
-                    statusBanner = if (role == AppRole.IFP) {
-                        "Panel $resolvedRoom siap digunakan"
-                    } else {
-                        "Mode Guru aktif"
+                    statusBanner = when {
+                        role == AppRole.IFP && pairedOnline -> "Panel $resolvedRoom tersinkron dengan server CasaOS"
+                        role == AppRole.IFP -> "Panel $resolvedRoom siap digunakan (mode lokal)"
+                        else -> "Mode Guru aktif"
                     }
                 )
             }

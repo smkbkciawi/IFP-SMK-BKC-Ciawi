@@ -636,7 +636,7 @@ fun TeacherControlScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
                                 onClick = {
@@ -647,10 +647,11 @@ fun TeacherControlScreen(
                                     )
                                 },
                                 enabled = hasServerUrl && !uiState.isSendingRemoteCommand,
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(54.dp)
+                                    .heightIn(min = 52.dp)
                                     .testTag("remote_unlock_button")
                             ) {
                                 if (uiState.isSendingRemoteCommand) {
@@ -663,10 +664,10 @@ fun TeacherControlScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.LockOpen,
                                         contentDescription = null,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                    Spacer(modifier = Modifier.size(8.dp))
-                                    Text("Buka Layar")
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text("Buka Layar", fontWeight = FontWeight.SemiBold)
                                 }
                             }
 
@@ -682,19 +683,20 @@ fun TeacherControlScreen(
                                     containerColor = MaterialTheme.colorScheme.error,
                                     contentColor = MaterialTheme.colorScheme.onError
                                 ),
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(54.dp)
+                                    .heightIn(min = 52.dp)
                                     .testTag("remote_lock_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Lock,
                                     contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.size(8.dp))
-                                Text("Kunci Layar")
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text("Kunci Layar", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }

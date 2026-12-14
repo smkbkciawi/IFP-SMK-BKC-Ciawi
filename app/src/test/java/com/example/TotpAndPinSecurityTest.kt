@@ -132,4 +132,75 @@ class TotpAndPinSecurityTest {
             tempValidator.delete()
         }
     }
+
+    @Test
+    fun standaloneInstallerScriptIsValidAndSecretFree() {
+        val candidates = listOf(
+            java.io.File("server/install-ifp.sh"),
+            java.io.File("../server/install-ifp.sh")
+        )
+        val scriptFile = candidates.firstOrNull { it.exists() }
+        assertNotNull("server/install-ifp.sh must exist", scriptFile)
+        val content = scriptFile!!.readText()
+
+        // 1. Must not hardcode real secrets
+        assertFalse(content.contains("JBSWY3DPEHPK3PXP"))
+        assertTrue(content.contains("secrets.token_hex"))
+
+        // 2. Must pass bash -n syntax check
+        val bashProc = ProcessBuilder("bash", "-n", scriptFile.absolutePath)
+            .redirectErrorStream(true)
+            .start()
+        val bashOut = bashProc.inputStream.bufferedReader().readText()
+        assertEquals("Bash syntax error in server/install-ifp.sh:\n$bashOut", 0, bashProc.waitFor())
+
+        // 3. Extract embedded server.js and validate JS syntax + HTML scripts + zero green colors
+        val startMarker = "cat << 'EOF_IFP_SERVER' > \"\${SERVER_JS_FILE}\"\n"
+        val endMarker = "\nEOF_IFP_SERVER"
+        val startIdx = content.indexOf(startMarker)
+        val endIdx = content.indexOf(endMarker, startIdx + startMarker.length)
+        assertTrue("Embedded server.js markers missing", startIdx > 0 && endIdx > startIdx)
+        val serverJs = content.substring(startIdx + startMarker.length, endIdx)
+
+        val tempJs = java.io.File.createTempFile("ifp_installer_srv_", ".js")
+        val tempVal = java.io.File.createTempFile("ifp_installer_html_", ".js")
+        try {
+            tempJs.writeText(serverJs)
+            val nodeProc = ProcessBuilder("node", "--check", tempJs.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+            val nodeOut = nodeProc.inputStream.bufferedReader().readText()
+            assertEquals("Embedded server.js syntax error:\n$nodeOut", 0, nodeProc.waitFor())
+
+            tempVal.writeText(
+                """
+                const fs = require('fs');
+                const src = fs.readFileSync(process.argv[2], 'utf8');
+                function checkHtmlConst(name) {
+                  const re = new RegExp('const ' + name + ' = \\[([\\s\\S]*?)\\]\\.join\\(\\\'\\\'\\);');
+                  const m = src.match(re);
+                  if (!m) throw new Error('Missing ' + name);
+                  const html = eval('[' + m[1] + '].join("")');
+                  const sm = html.match(/<script>([\s\S]*?)<\/script>/);
+                  if (!sm) throw new Error('Missing script in ' + name);
+                  new Function(sm[1]);
+                  if (/#(00a65a|008d4c|15803d|16a34a|22c55e|10b981|059669|2e7d32|28a745)/i.test(html)) {
+                    throw new Error('Forbidden green color found in ' + name);
+                  }
+                }
+                checkHtmlConst('ADMIN_HTML');
+                checkHtmlConst('TEACHER_HTML');
+                """.trimIndent()
+            )
+            val htmlProc = ProcessBuilder("node", tempVal.absolutePath, tempJs.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+            val htmlOut = htmlProc.inputStream.bufferedReader().readText()
+            assertEquals("Embedded HTML/JS error:\n$htmlOut", 0, htmlProc.waitFor())
+        } finally {
+            tempJs.delete()
+            tempVal.delete()
+        }
+    }
 }
+
