@@ -511,25 +511,42 @@ function send(res, code, obj) {
 }
 
 function resolveApkInfo() {
-  if (APK_DOWNLOAD_URL && /^https?:\/\//i.test(APK_DOWNLOAD_URL)) {
-    return { available: true, externalUrl: APK_DOWNLOAD_URL, filename: 'IFP-SMK-BKC-Ciawi.apk', sizeBytes: 0 };
-  }
   try {
     if (fs.existsSync(APK_FILE)) {
       const st = fs.statSync(APK_FILE);
-      if (st.isFile() && st.size > 0) return { available: true, filePath: APK_FILE, filename: path.basename(APK_FILE), sizeBytes: st.size };
+      if (st.isFile() && st.size > 0) {
+        return {
+          available: true,
+          filePath: APK_FILE,
+          filename: path.basename(APK_FILE),
+          sizeBytes: st.size,
+          updatedAtMillis: Math.floor(st.mtimeMs || Date.now())
+        };
+      }
     }
     const dir = path.dirname(APK_FILE);
     if (fs.existsSync(dir)) {
-      const found = fs.readdirSync(dir).find(f => /\.apk$/i.test(f));
-      if (found) {
-        const full = path.join(dir, found);
-        const st = fs.statSync(full);
-        if (st.isFile() && st.size > 0) return { available: true, filePath: full, filename: found, sizeBytes: st.size };
+      const candidates = fs.readdirSync(dir)
+        .filter(f => /\.apk$/i.test(f))
+        .map(f => {
+          const full = path.join(dir, f);
+          try {
+            const st = fs.statSync(full);
+            return st.isFile() && st.size > 0 ? { full, f, size: st.size, mtime: Math.floor(st.mtimeMs || 0) } : null;
+          } catch { return null; }
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.mtime - a.mtime);
+      if (candidates.length > 0) {
+        const best = candidates[0];
+        return { available: true, filePath: best.full, filename: best.f, sizeBytes: best.size, updatedAtMillis: best.mtime };
       }
     }
   } catch {}
-  return { available: false, filename: 'IFP-SMK-BKC-Ciawi.apk', sizeBytes: 0 };
+  if (APK_DOWNLOAD_URL && /^https?:\/\//i.test(APK_DOWNLOAD_URL)) {
+    return { available: true, externalUrl: APK_DOWNLOAD_URL, filename: 'IFP-SMK-BKC-Ciawi.apk', sizeBytes: 0, updatedAtMillis: 0 };
+  }
+  return { available: false, filename: 'IFP-SMK-BKC-Ciawi.apk', sizeBytes: 0, updatedAtMillis: 0 };
 }
 
 function xmlDecode(s) {
@@ -795,7 +812,38 @@ const ADMIN_HTML = [
   '.hide{display:none!important}',
   'table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:10px 8px;border-bottom:1px solid #F1E8D0;text-align:left}th{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.4px}',
   '@media(max-width:860px){.grid4{grid-template-columns:repeat(2,minmax(0,1fr))}.side{display:none}.content{padding:14px 12px 86px}.mob-bar{display:flex;position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--border);z-index:30;padding:6px 4px calc(6px + env(safe-area-inset-bottom));justify-content:space-around}.mob-bar button{background:none;border:0;flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 2px;border-radius:10px;color:var(--muted);font-size:11px;font-weight:600;cursor:pointer}.mob-bar button svg{width:20px;height:20px}.mob-bar button.active{background:var(--gold-soft);color:var(--gold-ink);font-weight:800}}',
-  '</style></head><body>',
+  '.modal-bg{position:fixed;inset:0;background:rgba(23,18,12,.68);z-index:80;display:flex;align-items:center;justify-content:center;padding:14px;overflow-y:auto}',
+  '.modal-box{background:var(--card);border-radius:16px;border:1px solid var(--border);border-top:4px solid var(--gold);max-width:900px;width:100%;max-height:92vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.35)}',
+  '.modal-h{padding:14px 18px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#FFFDF7}',
+  '.modal-b{padding:16px 18px;overflow-y:auto;flex:1;background:#F7F2E4}',
+  '.modal-f{padding:12px 18px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#fff}',
+  '.card-edit-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;background:#fff;border:1px solid var(--border);border-radius:10px;margin-bottom:8px}',
+  '.card-grid{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;padding:8px 0}',
+  '.id-card{width:85.6mm;height:54mm;background:#FFFCF3;border:1px solid #C8B37A;border-radius:3.2mm;overflow:hidden;display:flex;flex-direction:column;position:relative;box-shadow:0 4px 14px rgba(23,18,12,.14);-webkit-print-color-adjust:exact;print-color-adjust:exact;flex-shrink:0;page-break-inside:avoid;break-inside:avoid}',
+  '.id-hdr{background:#1E1913;color:#fff;padding:2.3mm 3.2mm;display:flex;align-items:center;justify-content:space-between;gap:2mm;border-bottom:0.9mm solid #B91C22}',
+  '.id-hdr-l{display:flex;align-items:center;gap:2.2mm;min-width:0}',
+  '.id-hdr-l img{width:7.2mm;height:7.2mm;border-radius:1.6mm;border:0.35mm solid #E8A800;flex-shrink:0}',
+  '.id-school{font-size:2.75mm;font-weight:800;letter-spacing:.25px;color:#FEF0B5;line-height:1.12;white-space:nowrap}',
+  '.id-sub{font-size:2.05mm;color:#F3EBDC;opacity:.92;line-height:1.15}',
+  '.id-tag{background:#9A6000;color:#fff;font-size:1.9mm;font-weight:800;padding:0.8mm 1.8mm;border-radius:1.2mm;letter-spacing:.3px;white-space:nowrap;border:0.25mm solid #E8A800}',
+  '.id-body{flex:1;display:flex;align-items:stretch;justify-content:space-between;padding:2.6mm 3.2mm 2.2mm;gap:2.5mm;background:linear-gradient(135deg,#FFFFFF 0%,#FFF9E8 100%)}',
+  '.id-left{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between}',
+  '.id-lbl{font-size:1.85mm;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:#9A6000}',
+  '.id-name{font-size:3.65mm;font-weight:800;color:#17120C;line-height:1.15;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}',
+  '.id-user{font-size:2.35mm;color:#473C2E;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;margin-top:0.4mm}',
+  '.id-tok-box{background:#FEF0B5;border:0.45mm solid #9A6000;border-radius:1.8mm;padding:1.4mm 2.2mm;margin-top:1.4mm}',
+  '.id-tok-k{font-size:1.75mm;font-weight:800;color:#7E4F00;letter-spacing:.35px;text-transform:uppercase}',
+  '.id-tok-v{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:4.6mm;font-weight:900;letter-spacing:1.1mm;color:#17120C;line-height:1.15;margin-top:0.3mm}',
+  '.id-tok-v.empty{font-size:2.4mm;letter-spacing:.2px;color:#7E4F00;font-weight:700}',
+  '.id-foot{font-size:1.8mm;color:#473C2E;line-height:1.25;margin-top:1mm}',
+  '.id-right{width:21mm;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1mm;border-left:0.3mm dashed #DFD1AA;padding-left:2.2mm;flex-shrink:0}',
+  '.id-qr{width:17.5mm;height:17.5mm;background:#fff;padding:0.9mm;border:0.35mm solid #DFD1AA;border-radius:1.4mm;display:flex;align-items:center;justify-content:center}',
+  '.id-qr svg{width:100%;height:100%;display:block}',
+  '.id-qr-cap{font-size:1.75mm;font-weight:800;color:#1554A3;text-align:center;line-height:1.15}',
+  '.id-stripe{height:1.2mm;background:linear-gradient(90deg,#9A6000 0%,#E8A800 55%,#B91C22 100%)}',
+  '#printSheet{display:none}',
+  '@media print{body.printing-cards>*:not(#printSheet){display:none!important}body.printing-cards{background:#fff!important;margin:0!important;padding:0!important}body.printing-cards #printSheet{display:block!important}.print-a4-grid{display:grid;grid-template-columns:repeat(2,85.6mm);gap:6mm 8mm;justify-content:center;padding:8mm 0}.print-a4-grid .id-card{box-shadow:none;outline:0.25mm dashed #A88F5A;outline-offset:1.2mm}.print-cr80 .id-card{box-shadow:none;border-radius:0;border:0;page-break-after:always;break-after:page}.print-cr80 .id-card:last-child{page-break-after:auto;break-after:auto}}',
+  '</style><style id="printPageStyle"></style></head><body>',
   '<div id="topApkBar" class="apk-bar"><div style="display:flex;align-items:center;gap:10px"><img src="/icon.svg" alt="SMK BKC" width="38" height="38" style="border-radius:10px;display:block;flex-shrink:0"><div><div style="font-weight:800;font-size:14px;color:#fff">IFP SMK BKC Ciawi</div><div style="font-size:11px;color:#FEF0B5">SMK Bhakti Kencana Ciawi</div></div></div><a class="btn btn-ok btn-sm" href="/download/apk">Unduh Aplikasi APK</a></div>',
   '<div id="loginWrap" class="glass-bg"><div id="loginBox" class="login-card">',
   '<div style="text-align:center;margin-bottom:14px"><img src="/icon.svg" alt="SMK BKC" width="64" height="64" style="border-radius:16px;display:inline-block;box-shadow:0 6px 16px rgba(154,96,0,.22)"><h2 style="margin:8px 0 2px;font-size:21px;font-weight:800">IFP SMK BKC Ciawi</h2><div style="color:var(--red);font-weight:700;font-size:13px">SMK Bhakti Kencana Ciawi</div></div>',
@@ -846,8 +894,8 @@ const ADMIN_HTML = [
   '<div class="msg msg-blue">Akun guru di sini langsung bisa dipakai di <b>Portal Guru (/guru)</b> (bisa offline di HP tanpa blokir Play Protect) maupun di <b>APK Panel IFP</b>.</div>',
   '<div class="imp-box"><input id="tImportFile" type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"><button class="btn btn-info" id="importTBtn">Import Excel Guru (.xlsx / .csv)</button><a class="btn btn-sec btn-sm" href="/api/teachers/template.csv">Template (.csv)</a></div>',
   '<div class="row"><input id="tName" placeholder="Nama Guru"><input id="tUser" placeholder="Username (opsional, otomatis)"><input id="tTok" placeholder="Token 6 digit (kosong=acak)" maxlength="6"><input id="tTg" placeholder="ID Telegram (opsional)"><select id="tDur"><option value="0">Guru Tetap</option><option value="30">Darurat 30 mnt</option><option value="60">Darurat 1 jam</option><option value="120">Darurat 2 jam</option><option value="240">Darurat 4 jam</option><option value="1440">Darurat 1 hari</option><option value="10080">Darurat 7 hari</option></select><button class="btn btn-ok" id="addTBtn">Simpan / Buat Token</button></div>',
-  '<div id="credWrap" class="msg hide"><div id="credBox" style="white-space:pre-line;margin-bottom:8px"></div><button class="btn btn-info btn-sm" id="copyCredsBtn">Salin Daftar Akun (Untuk WhatsApp)</button></div></div></div>',
-  '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h"><span id="tCountHdr">Guru Terdaftar (0)</span></div><div class="card-b" id="tRows"></div></div>',
+  '<div id="credWrap" class="msg hide"><div id="credBox" style="white-space:pre-line;margin-bottom:8px"></div><div class="row" style="margin:0"><button class="btn btn-info btn-sm" id="copyCredsBtn">Salin Daftar Akun (WhatsApp)</button><button class="btn btn-ok btn-sm" id="printCredsBtn">Cetak Kartu Akses PDF (ID Card)</button></div></div></div></div>',
+  '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h"><span id="tCountHdr">Guru Terdaftar (0)</span><button class="btn btn-ok btn-sm" id="printAllCardsBtn">Cetak Semua Kartu PDF</button></div><div class="card-b" id="tRows"></div></div>',
   '</section>',
   '<section id="tab-devices" class="hide"><div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span>Kontrol Jarak Jauh Panel IFP</span><button class="btn btn-err btn-sm" id="lockAllBtn">Kunci Semua Panel</button></div><div class="card-b" id="devRows"></div></div></section>',
   '<section id="tab-support" class="hide"><div class="card acc-blue"><div class="card-accent"></div><div class="card-h">Pesan Bantuan Guru (Tersinkron ke Bot Telegram)</div><div class="card-b"><div class="row">',
@@ -874,8 +922,17 @@ const ADMIN_HTML = [
   '<button data-tab="devices"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/></svg>Panel</button>',
   '<button data-tab="support"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg>Pesan</button>',
   '<button data-tab="settings"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58-.92-1.6-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54h-3.84l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96-.92 1.6 2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58.92 1.6 2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54h3.84l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96.92-1.6-2.01-1.58z"/></svg>Server</button>',
-  '</nav></div><script>',
-  'let apiToken="",lastCredText="",dashEmText="",dashTotpRaw="",dashTotpRem=0,showDashTotp=false,emDurMin=120,autoTmr=null,totpTick=null;const $=id=>document.getElementById(id);',
+  '</nav></div>',
+  '<div id="cardModal" class="modal-bg hide"><div class="modal-box">',
+  '<div class="modal-h"><div><strong style="font-size:16px">Cetak Kartu Akses Guru (PDF · ID Card Menyamping 85.6 × 54 mm)</strong><div class="muted">Ukuran standar kartu ID/KTP landscape · Pilih "Simpan sebagai PDF" pada jendela cetak.</div></div><button class="btn btn-sec btn-sm" id="closeCardModalBtn">Tutup</button></div>',
+  '<div class="modal-b">',
+  '<div class="row" style="margin-bottom:10px"><select id="cardLayoutSel" style="max-width:340px"><option value="a4">Kertas A4 (8 Kartu / Lembar + Garis Potong)</option><option value="cr80">Ukuran Kartu ID Pas (85.6 × 54 mm · Printer PVC)</option></select><button class="btn btn-info btn-sm" id="fillMissingTokBtn">Reset & Isi Token Otomatis yg Kosong</button></div>',
+  '<div id="cardEditList"></div>',
+  '<div class="muted" style="font-weight:700;margin:8px 0 4px">Pratinjau Kartu ID Menyamping (85.6 mm × 54 mm):</div>',
+  '<div id="cardPreviewGrid" class="card-grid"></div></div>',
+  '<div class="modal-f"><span class="muted">Tip: Aktifkan opsi <b>Grafis Latar Belakang (Background graphics)</b> saat Simpan ke PDF agar warna kartu tercetak penuh.</span><div class="item-acts"><button class="btn btn-sec" id="cancelCardModalBtn">Batal</button><button class="btn btn-ok" id="doPrintCardsBtn">Cetak / Simpan PDF</button></div></div></div></div>',
+  '<div id="printSheet"></div><script>',
+  'let apiToken="",lastCredText="",lastCredList=[],allTeachersCache=[],knownTokens={},cardDrafts=[],dashEmText="",dashTotpRaw="",dashTotpRem=0,showDashTotp=false,emDurMin=120,autoTmr=null,totpTick=null;const $=id=>document.getElementById(id);',
   '$("toggleTokBtn").onclick=()=>{const i=$("tokIn");const show=i.type==="password";i.type=show?"text":"password";$("toggleTokBtn").textContent=show?"Tutup":"Lihat";};',
   '$("toggleSetTgBtn").onclick=()=>{const i=$("setTgTok");const show=i.type==="password";i.type=show?"text":"password";$("toggleSetTgBtn").textContent=show?"Tutup":"Lihat";};',
   'function flash(m){const e=$("flash");e.textContent=m;e.classList.remove("hide");setTimeout(()=>e.classList.add("hide"),7000);}',
@@ -889,21 +946,27 @@ const ADMIN_HTML = [
   'document.querySelectorAll("#emDurChips .chip").forEach(c=>c.onclick=()=>{document.querySelectorAll("#emDurChips .chip").forEach(x=>x.classList.remove("active"));c.classList.add("active");emDurMin=Number(c.dataset.min||120);});',
   'function renderDashTotp(){$("dashTotpCode").textContent=dashTotpRaw?(showDashTotp?dashTotpRaw.split("").join(" "):"• • • • • •"):"- - - - - -";$("dashTotpInfo").textContent=dashTotpRaw?("Berganti dalam "+Math.floor(dashTotpRem/60)+" mnt "+(dashTotpRem%60)+" dtk · Berlaku di semua panel kelas (aktif offline)"):"Token dinamis belum dikonfigurasi.";}',
   '$("toggleDashTotpBtn").onclick=()=>{showDashTotp=!showDashTotp;$("toggleDashTotpBtn").textContent=showDashTotp?"Sembunyikan":"Tampilkan";renderDashTotp();};',
-  'function showCreds(list){const wrap=$("credWrap"),box=$("credBox");if(!list||!list.length){wrap.classList.add("hide");lastCredText="";return;}const lines=list.map((c,i)=>(i+1)+". "+c.name+" | Username: "+c.username+" | Token: "+c.token);lastCredText="Akun Portal Guru IFP SMK BKC Ciawi ("+location.origin+"/guru)\\n"+lines.join("\\n");box.textContent="Akun Guru Siap Dibagikan (Catat / Salin — token tersimpan terenkripsi):\\n"+lines.join("\\n");wrap.classList.remove("hide");}',
+  'function showCreds(list){const wrap=$("credWrap"),box=$("credBox");if(!list||!list.length){wrap.classList.add("hide");lastCredText="";lastCredList=[];return;}lastCredList=list.map(c=>{const u=String(c.username||"").toLowerCase();if(c.token&&u)knownTokens[u]=String(c.token);if(c.token&&c.id)knownTokens[c.id]=String(c.token);return Object.assign({},c,{username:u});});const lines=lastCredList.map((c,i)=>(i+1)+". "+c.name+" | Username: "+c.username+" | Token: "+c.token);lastCredText="Akun Portal Guru IFP SMK BKC Ciawi ("+location.origin+"/guru)\\n"+lines.join("\\n");box.textContent="Akun Guru Siap Dibagikan (Catat / Salin atau Cetak Kartu ID PDF):\\n"+lines.join("\\n");wrap.classList.remove("hide");}',
+  'function qrV3LMatrix(text){const bytes=[];for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);if(c<128)bytes.push(c);else if(c<2048){bytes.push(192|(c>>6),128|(c&63));}else{bytes.push(224|(c>>12),128|((c>>6)&63),128|(c&63));}}const data=bytes.slice(0,53);const bits=[];const pushB=(v,n)=>{for(let i=n-1;i>=0;i--)bits.push((v>>i)&1);};pushB(4,4);pushB(data.length,8);data.forEach(b=>pushB(b,8));pushB(0,Math.min(4,55*8-bits.length));while(bits.length%8)bits.push(0);const cw=[];for(let i=0;i<bits.length;i+=8){let b=0;for(let j=0;j<8;j++)b=(b<<1)|bits[i+j];cw.push(b);}const pads=[0xEC,0x11];for(let p=0;cw.length<55;p++)cw.push(pads[p&1]);const exp=new Uint8Array(512),log=new Uint8Array(256);let x=1;for(let i=0;i<255;i++){exp[i]=x;log[x]=i;x<<=1;if(x&256)x^=0x11D;}for(let i=255;i<512;i++)exp[i]=exp[i-255];const mul=(a,b)=>a&&b?exp[log[a]+log[b]]:0;let gen=[1];for(let i=0;i<15;i++){const ng=new Array(gen.length+1).fill(0);for(let j=0;j<gen.length;j++){ng[j]^=gen[j];ng[j+1]^=mul(gen[j],exp[i]);}gen=ng;}const ec=new Array(15).fill(0);for(const b of cw){const f=b^ec.shift();ec.push(0);if(f)for(let i=0;i<15;i++)ec[i]^=mul(gen[i+1],f);}const all=cw.concat(ec);const sz=29;const m=Array.from({length:sz},()=>new Int8Array(sz));const set=(r,c,v)=>{if(r>=0&&r<sz&&c>=0&&c<sz)m[r][c]=v?1:-1;};const finder=(r,c)=>{for(let dr=-1;dr<=7;dr++)for(let dc=-1;dc<=7;dc++){const rr=r+dr,cc=c+dc;if(rr<0||rr>=sz||cc<0||cc>=sz)continue;const on=dr>=0&&dr<=6&&dc>=0&&dc<=6&&(dr===0||dr===6||dc===0||dc===6||(dr>=2&&dr<=4&&dc>=2&&dc<=4));set(rr,cc,on);}};finder(0,0);finder(0,sz-7);finder(sz-7,0);for(let dr=-2;dr<=2;dr++)for(let dc=-2;dc<=2;dc++){const on=Math.max(Math.abs(dr),Math.abs(dc))!==1;set(22+dr,22+dc,on);}for(let i=8;i<sz-8;i++){set(6,i,(i&1)===0);set(i,6,(i&1)===0);}set(sz-8,8,true);const fmt=0x77C4;for(let i=0;i<15;i++){const v=((fmt>>i)&1)===1;if(i<6)set(i,8,v);else if(i<8)set(i+1,8,v);else if(i===8)set(8,7,v);else set(8,14-i,v);if(i<8)set(8,sz-1-i,v);else set(sz-15+i,8,v);}const stream=[];all.forEach(b=>{for(let i=7;i>=0;i--)stream.push((b>>i)&1);});let bi=0,up=true;for(let col=sz-1;col>0;col-=2){if(col===6)col--;for(let k=0;k<sz;k++){const r=up?sz-1-k:k;for(let dc=0;dc<2;dc++){const c=col-dc;if(m[r][c]===0){const bit=bi<stream.length?stream[bi++]:0;const masked=bit^(((r+c)&1)===0?1:0);m[r][c]=masked?1:-1;}}}up=!up;}return m;}',
+  'function makeQrSvg(text){const m=qrV3LMatrix(text),sz=m.length,q=2,tot=sz+q*2;const ns="http://www.w3.org/2000/svg";const svg=document.createElementNS(ns,"svg");svg.setAttribute("viewBox","0 0 "+tot+" "+tot);svg.setAttribute("shape-rendering","crispEdges");const bg=document.createElementNS(ns,"rect");bg.setAttribute("width",String(tot));bg.setAttribute("height",String(tot));bg.setAttribute("fill","#FFFFFF");svg.appendChild(bg);let d="";for(let r=0;r<sz;r++)for(let c=0;c<sz;c++)if(m[r][c]===1)d+="M"+(c+q)+","+(r+q)+"h1v1h-1z";const p=document.createElementNS(ns,"path");p.setAttribute("d",d);p.setAttribute("fill","#17120C");svg.appendChild(p);return svg;}',
+  'function buildIdCardEl(item){const card=document.createElement("div");card.className="id-card";const hdr=document.createElement("div");hdr.className="id-hdr";const hl=document.createElement("div");hl.className="id-hdr-l";const img=document.createElement("img");img.src="/icon.svg";img.alt="SMK BKC";const htxt=document.createElement("div");const sch=document.createElement("div");sch.className="id-school";sch.textContent="SMK BHAKTI KENCANA CIAWI";const sub=document.createElement("div");sub.className="id-sub";sub.textContent="KARTU AKSES PANEL IFP 75\\"";htxt.appendChild(sch);htxt.appendChild(sub);hl.appendChild(img);hl.appendChild(htxt);const tag=document.createElement("div");tag.className="id-tag";tag.textContent=item.badge||"GURU TETAP";hdr.appendChild(hl);hdr.appendChild(tag);card.appendChild(hdr);const body=document.createElement("div");body.className="id-body";const left=document.createElement("div");left.className="id-left";const topL=document.createElement("div");const lbl=document.createElement("div");lbl.className="id-lbl";lbl.textContent="Identitas Pengajar";const nm=document.createElement("div");nm.className="id-name";nm.textContent=item.name||"Guru SMK BKC";const usr=document.createElement("div");usr.className="id-user";usr.textContent="@"+(item.username||"-");topL.appendChild(lbl);topL.appendChild(nm);topL.appendChild(usr);const tb=document.createElement("div");tb.className="id-tok-box";const tk=document.createElement("div");tk.className="id-tok-k";tk.textContent="Token Akses 6 Digit (Online & Offline)";const tv=document.createElement("div");const cleanTok=String(item.token||"").replace(/\\D/g,"").slice(0,6);tv.className="id-tok-v"+(cleanTok.length===6?"":" empty");tv.textContent=cleanTok.length===6?cleanTok.split("").join(" "):"____ ____ ____ (Isi / Reset)";tb.appendChild(tk);tb.appendChild(tv);const ft=document.createElement("div");ft.className="id-foot";ft.textContent=location.host+"/guru · Jaga kerahasiaan token";left.appendChild(topL);left.appendChild(tb);left.appendChild(ft);const right=document.createElement("div");right.className="id-right";const qrBox=document.createElement("div");qrBox.className="id-qr";qrBox.appendChild(makeQrSvg(location.origin+"/guru"));const qcap=document.createElement("div");qcap.className="id-qr-cap";qcap.textContent="Scan Portal Guru";right.appendChild(qrBox);right.appendChild(qcap);body.appendChild(left);body.appendChild(right);card.appendChild(body);const st=document.createElement("div");st.className="id-stripe";card.appendChild(st);return card;}',
+  'function renderCardModal(){const ed=$("cardEditList"),prev=$("cardPreviewGrid");ed.textContent="";prev.textContent="";cardDrafts.forEach((item,idx)=>{const row=document.createElement("div");row.className="card-edit-row";const nm=document.createElement("strong");nm.style.minWidth="170px";nm.style.flex="1";nm.textContent=item.name+" (@"+(item.username||"-")+")";const inp=document.createElement("input");inp.placeholder="Token 6 digit (opsional)";inp.maxLength=6;inp.style.maxWidth="185px";inp.style.minWidth="140px";inp.value=item.token||"";inp.oninput=()=>{item.token=inp.value.replace(/\\D/g,"").slice(0,6);inp.value=item.token;if(item.token.length===6){if(item.username)knownTokens[item.username]=item.token;if(item.id)knownTokens[item.id]=item.token;}renderCardPreviewOnly();};row.appendChild(nm);row.appendChild(inp);if(item.id){row.appendChild(mkBtn("Reset Token","btn-info btn-sm",async()=>{const r=await api("/api/teachers/"+encodeURIComponent(item.id)+"/reset-token",{method:"POST"});if(r&&r.teacher&&r.teacher.token){item.token=String(r.teacher.token);knownTokens[item.id]=item.token;if(item.username)knownTokens[item.username]=item.token;renderCardModal();flash("Token baru untuk "+item.name+" siap dicetak: "+item.token);}}));}ed.appendChild(row);});renderCardPreviewOnly();}',
+  'function renderCardPreviewOnly(){const prev=$("cardPreviewGrid");prev.textContent="";cardDrafts.forEach(item=>prev.appendChild(buildIdCardEl(item)));}',
+  'function openCardModal(items){if(!items||!items.length){flash("Belum ada guru untuk dicetak kartunya.");return;}cardDrafts=items.map(x=>{const u=String(x.username||"").toLowerCase();const exp=x.expiresAtMillis>0;return{id:x.id||"",name:x.name||"Guru",username:u,token:String(x.token||knownTokens[x.id]||knownTokens[u]||""),badge:exp?"BERJANGKA":"GURU TETAP"};});renderCardModal();$("cardModal").classList.remove("hide");}',
   'function renderPanelList(box,devs,withDelete){box.textContent="";if(!devs.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada panel IFP yang melapor. Masukkan API Token Sekolah di APK Panel IFP agar otomatis tampil di sini.";box.appendChild(p);return;}devs.forEach(x=>{const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const t=document.createElement("div");t.className="item-title";t.textContent=x.roomName||x.deviceId;const s=document.createElement("div");s.className="item-sub";s.textContent=x.deviceId+(x.activeTeacherName?(" · "+x.activeTeacherName):"");left.appendChild(t);left.appendChild(s);const acts=document.createElement("div");acts.className="item-acts";acts.appendChild(mkBadge(x.locked?"Terkunci":("Terbuka"+(x.activeTeacherName?(" · "+x.activeTeacherName):"")),x.locked?"b-neu":"b-gold"));acts.appendChild(mkBadge(x.online?"Online":"Offline",x.online?"b-blue":"b-red"));acts.appendChild(mkBtn("Buka 90m","btn-info btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:90,teacherName:"Admin Web"})});flash("Panel "+(x.roomName||x.deviceId)+" dibuka");loadAll();}));acts.appendChild(mkBtn("Kunci","btn-err btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_admin"})});flash("Panel "+(x.roomName||x.deviceId)+" dikunci");loadAll();}));if(withDelete){acts.appendChild(mkBtn("Hapus","btn-sec btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId),{method:"DELETE"});flash("Data panel dihapus");loadAll();}));}row.appendChild(left);row.appendChild(acts);box.appendChild(row);});}',
   'async function loadAll(isAuto){const [h,d,c,t,s,cfg,tok]=await Promise.all([api("/api/health"),api("/api/devices"),api("/api/classes"),api("/api/teachers"),api("/api/support/messages"),api("/api/settings"),api("/api/totp/current")]);',
   'const activeEl=document.activeElement;',
   'if(h&&typeof h.announcement==="string"&&activeEl!==$("annIn"))$("annIn").value=h.announcement;',
-  'if(h){const ab=$("apkStatusBadge");const ok=Boolean(h.apkAvailable);ab.className="badge "+(ok?"b-blue":"b-neu");const mb=h.apkSizeBytes>0?(" ("+(h.apkSizeBytes/1048576).toFixed(1)+" MB)"):"";ab.textContent=ok?("Siap Diunduh"+mb):"Belum Diunggah";}',
+  'if(h){const ab=$("apkStatusBadge");const ok=Boolean(h.apkAvailable);ab.className="badge "+(ok?"b-blue":"b-neu");const mb=h.apkSizeBytes>0?(" ("+(h.apkSizeBytes/1048576).toFixed(2)+" MB)"):"";const dt=h.apkUpdatedAtMillis>0?(" · "+new Date(h.apkUpdatedAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"";ab.textContent=ok?("Siap Diunduh"+mb+dt):"Belum Diunggah";const vq=h.apkUpdatedAtMillis>0?("?v="+h.apkUpdatedAtMillis):"";document.querySelectorAll("a[href^=\\"/download/apk\\"]").forEach(a=>{a.href="/download/apk"+vq;});}',
   'if(tok){dashTotpRaw=tok.code||"";dashTotpRem=Number(tok.remainingSeconds||0);renderDashTotp();}',
   'if(cfg){const tgOk=Boolean(cfg.telegramConfigured);const bTxt=tgOk?(cfg.botUsername?("Aktif: @"+cfg.botUsername):"Token Tersimpan"):"Belum Diatur";const tb=$("tgStatusBadge");tb.textContent=bTxt;tb.className="badge "+(tgOk?"b-blue":"b-neu");const db=$("dashBotBadge");db.textContent="Bot: "+bTxt;db.className="badge "+(tgOk?"b-blue":"b-neu");$("tgTokHint").textContent=tgOk?("Token tersimpan: "+cfg.telegramTokenPreview+(cfg.botUsername?(" (@"+cfg.botUsername+")"):"")+" — kosongkan kolom token jika hanya mengubah Chat ID."):"Status token: belum diisi.";if(!isAuto||(activeEl!==$("setAdminIds")&&activeEl!==$("setOffMin")&&activeEl!==$("setHours"))){$("setAdminIds").value=cfg.adminChatIds||"";$("setOffAlert").checked=Boolean(cfg.offlineAlertEnabled);$("setOffMin").value=String(cfg.offlineAlertMinutes||2);$("setHours").value=cfg.schoolHoursWib||"06-17";}}',
-  'const devs=d.devices||[],clss=c.classes||[],ts=t.teachers||[],msgs=s.messages||[];',
+  'const devs=d.devices||[],clss=c.classes||[],ts=t.teachers||[],msgs=s.messages||[];allTeachersCache=ts;',
   '$("kPanels").textContent=devs.length;$("kOpen").textContent=devs.filter(x=>!x.locked).length;$("kClasses").textContent=clss.length;$("kTeachers").textContent=ts.filter(x=>x.active).length;',
   '$("clsCountHdr").textContent="Daftar Kelas ("+clss.length+")";$("tCountHdr").textContent="Guru Terdaftar ("+ts.length+")";',
   '$("liveSyncPill").textContent="● Sync "+new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit",second:"2-digit"});',
   'renderPanelList($("dashRows"),devs,false);renderPanelList($("devRows"),devs,true);',
   'const cr=$("clsRows");cr.textContent="";if(!clss.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada data kelas. Tambahkan kelas di form atas atau impor file Excel (.xlsx/.csv).";cr.appendChild(p);}else{clss.forEach(x=>{const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const nm=document.createElement("div");nm.className="item-title";nm.textContent=x.name;const idEl=document.createElement("div");idEl.className="item-sub";idEl.textContent=x.id;left.appendChild(nm);left.appendChild(idEl);const acts=document.createElement("div");acts.className="item-acts";acts.appendChild(mkBtn("Hapus","btn-out-red btn-sm",async()=>{await api("/api/classes/"+encodeURIComponent(x.id),{method:"DELETE"});flash("Kelas "+x.name+" dihapus (otomatis sinkron ke APK)");loadAll();}));row.appendChild(left);row.appendChild(acts);cr.appendChild(row);});}',
-  'const trw=$("tRows");trw.textContent="";if(!ts.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada data guru. Tambahkan guru manual atau impor Excel (.xlsx/.csv).";trw.appendChild(p);}else{ts.forEach(x=>{const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const nm=document.createElement("div");nm.className="item-title";nm.textContent=x.name;const sub=document.createElement("div");sub.className="item-sub";sub.textContent="@"+(x.username||"-")+(x.telegramUserId?(" · TG: "+x.telegramUserId):"");left.appendChild(nm);left.appendChild(sub);const acts=document.createElement("div");acts.className="item-acts";const exp=x.expiresAtMillis>0;const isExp=exp&&x.expiresAtMillis<=Date.now();const stTxt=!x.active?"Nonaktif":(exp?(isExp?"Kedaluwarsa":"Berjangka s.d. "+new Date(x.expiresAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"Guru Tetap");acts.appendChild(mkBadge(stTxt,!x.active||isExp?"b-red":(exp?"b-gold":"b-blue")));acts.appendChild(mkBtn("Reset Token","btn-info btn-sm",async()=>{const r=await api("/api/teachers/"+encodeURIComponent(x.id)+"/reset-token",{method:"POST"});if(r&&r.teacher){showCreds([r.teacher]);flash("Token baru untuk "+r.teacher.name+": "+r.teacher.token);}}));acts.appendChild(mkBtn("Hapus","btn-out-red btn-sm",async()=>{await api("/api/teachers/"+encodeURIComponent(x.id),{method:"DELETE"});flash("Guru "+x.name+" dihapus");loadAll();}));row.appendChild(left);row.appendChild(acts);trw.appendChild(row);});}',
+  'const trw=$("tRows");trw.textContent="";if(!ts.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada data guru. Tambahkan guru manual atau impor Excel (.xlsx/.csv).";trw.appendChild(p);}else{ts.forEach(x=>{const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const nm=document.createElement("div");nm.className="item-title";nm.textContent=x.name;const sub=document.createElement("div");sub.className="item-sub";sub.textContent="@"+(x.username||"-")+(x.telegramUserId?(" · TG: "+x.telegramUserId):"");left.appendChild(nm);left.appendChild(sub);const acts=document.createElement("div");acts.className="item-acts";const exp=x.expiresAtMillis>0;const isExp=exp&&x.expiresAtMillis<=Date.now();const stTxt=!x.active?"Nonaktif":(exp?(isExp?"Kedaluwarsa":"Berjangka s.d. "+new Date(x.expiresAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"Guru Tetap");acts.appendChild(mkBadge(stTxt,!x.active||isExp?"b-red":(exp?"b-gold":"b-blue")));acts.appendChild(mkBtn("Kartu PDF","btn-ok btn-sm",()=>openCardModal([x])));acts.appendChild(mkBtn("Reset Token","btn-info btn-sm",async()=>{const r=await api("/api/teachers/"+encodeURIComponent(x.id)+"/reset-token",{method:"POST"});if(r&&r.teacher){showCreds([Object.assign({id:x.id},r.teacher)]);flash("Token baru untuk "+r.teacher.name+": "+r.teacher.token);}}));acts.appendChild(mkBtn("Hapus","btn-out-red btn-sm",async()=>{await api("/api/teachers/"+encodeURIComponent(x.id),{method:"DELETE"});flash("Guru "+x.name+" dihapus");loadAll();}));row.appendChild(left);row.appendChild(acts);trw.appendChild(row);});}',
   'const sr=$("supRows");sr.textContent="";msgs.slice().reverse().forEach(x=>{const tr=document.createElement("tr");cell(tr,new Date(x.createdAtMillis||Date.now()).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}));const tdG=cell(tr,(x.teacherName||"-")+" (@"+(x.teacherUsername||"-")+")");tdG.style.cursor="pointer";tdG.style.fontWeight="700";tdG.onclick=()=>{$("supUser").value=x.teacherUsername||"";};cell(tr,x.roomName||"-");const tdS=document.createElement("td");tdS.appendChild(mkBadge(x.sender==="admin"?"Admin IT":"Guru",x.sender==="admin"?"b-blue":"b-gold"));tr.appendChild(tdS);cell(tr,x.text||"");sr.appendChild(tr);});}',
   'function startAdminLoops(){if(autoTmr)clearInterval(autoTmr);autoTmr=setInterval(()=>{if(apiToken)loadAll(true).catch(()=>{});},10000);if(totpTick)clearInterval(totpTick);totpTick=setInterval(()=>{if(dashTotpRem>0){dashTotpRem--;renderDashTotp();}},1000);}',
   'function doLogout(){apiToken="";if(autoTmr){clearInterval(autoTmr);autoTmr=null;}if(totpTick){clearInterval(totpTick);totpTick=null;}$("tokIn").value="";$("appBox").classList.add("hide");$("topApkBar").classList.remove("hide");$("loginWrap").classList.remove("hide");}',
@@ -926,13 +989,19 @@ const ADMIN_HTML = [
   '$("testTgBtn").onclick=async()=>{const r=await api("/api/settings/telegram-test",{method:"POST"});flash(r.ok?("Berhasil! Pesan tes terkirim ke "+r.sentCount+" Admin Telegram (@"+(r.botUsername||"bot")+")."):("Gagal tes Telegram: "+(r.error||"Periksa Token Bot & Chat ID Admin, pastikan sudah klik Start di bot.")));};',
   '$("saveAlertBtn").onclick=async()=>{const offlineAlertEnabled=$("setOffAlert").checked;const offlineAlertMinutes=Number($("setOffMin").value||2);const schoolHoursWib=$("setHours").value.trim()||"06-17";await api("/api/settings",{method:"POST",body:JSON.stringify({offlineAlertEnabled,offlineAlertMinutes,schoolHoursWib})});flash("Pengaturan notifikasi offline & jam sekolah tersimpan.");loadAll(false);};',
   '$("saveAnnBtn").onclick=async()=>{const text=$("annIn").value.trim();await api("/api/announcement",{method:"POST",body:JSON.stringify({text})});flash("Pengumuman layar IFP diperbarui & tersinkron ke semua panel");loadAll(false);};',
-  '$("uploadApkBtn").onclick=async()=>{const f=$("apkFileIn").files&&$("apkFileIn").files[0];if(!f){flash("Pilih file .apk terlebih dahulu");return;}const btn=$("uploadApkBtn");btn.disabled=true;btn.textContent="Mengunggah...";try{const h={"Content-Type":"application/octet-stream"};if(apiToken)h["Authorization"]="Bearer "+apiToken;const r=await fetch("/api/apk/upload",{method:"POST",headers:h,body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal unggah APK");$("apkFileIn").value="";flash("APK berhasil diunggah ("+(d.sizeBytes/1048576).toFixed(1)+" MB). Tombol Unduh APK kini aktif!");loadAll(false);}catch(e){flash("Gagal unggah APK: "+e.message);}finally{btn.disabled=false;btn.textContent="Unggah APK ke Server";}};',
+  '$("uploadApkBtn").onclick=async()=>{const f=$("apkFileIn").files&&$("apkFileIn").files[0];if(!f){flash("Pilih file .apk terlebih dahulu");return;}const btn=$("uploadApkBtn");btn.disabled=true;btn.textContent="Mengunggah...";try{const h={"Content-Type":"application/octet-stream"};if(apiToken)h["Authorization"]="Bearer "+apiToken;const r=await fetch("/api/apk/upload",{method:"POST",headers:h,body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal unggah APK");$("apkFileIn").value="";flash("APK terbaru berhasil diunggah ("+(d.sizeBytes/1048576).toFixed(2)+" MB) dan langsung aktif di tombol Unduh APK!");loadAll(false);}catch(e){flash("Gagal unggah APK: "+e.message);}finally{btn.disabled=false;btn.textContent="Unggah APK ke Server";}};',
   '$("addClsBtn").onclick=async()=>{const name=$("clsName").value.trim();if(!name)return;await api("/api/classes",{method:"POST",body:JSON.stringify({name})});$("clsName").value="";flash("Kelas "+name+" tersimpan & otomatis sinkron ke APK!");loadAll(false);};',
   '$("clsName").addEventListener("keydown",e=>{if(e.key==="Enter")$("addClsBtn").click();});',
   '$("importClsBtn").onclick=async()=>{const f=$("clsImportFile").files&&$("clsImportFile").files[0];if(!f){flash("Pilih file Excel (.xlsx) atau .csv kelas terlebih dahulu");return;}const btn=$("importClsBtn");btn.disabled=true;btn.textContent="Mengimpor...";try{const h={"Content-Type":"application/octet-stream"};if(apiToken)h["Authorization"]="Bearer "+apiToken;const r=await fetch("/api/classes/import",{method:"POST",headers:h,body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal import kelas");$("clsImportFile").value="";flash("Berhasil mengimpor "+d.importedCount+" kelas dari file! Otomatis sinkron ke APK.");loadAll(false);}catch(e){flash("Gagal import kelas: "+e.message);}finally{btn.disabled=false;btn.textContent="Import Excel Kelas (.xlsx / .csv)";}};',
   '$("importTBtn").onclick=async()=>{const f=$("tImportFile").files&&$("tImportFile").files[0];if(!f){flash("Pilih file Excel (.xlsx) atau .csv daftar guru terlebih dahulu");return;}const btn=$("importTBtn");btn.disabled=true;btn.textContent="Mengimpor...";try{const h={"Content-Type":"application/octet-stream"};if(apiToken)h["Authorization"]="Bearer "+apiToken;const r=await fetch("/api/teachers/import",{method:"POST",headers:h,body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal import guru");$("tImportFile").value="";showCreds(d.created||[]);flash("Berhasil mengimpor "+d.importedCount+" guru! Lihat daftar Username & Token di kotak kuning.");loadAll(false);}catch(e){flash("Gagal import guru: "+e.message);}finally{btn.disabled=false;btn.textContent="Import Excel Guru (.xlsx / .csv)";}};',
   '$("addTBtn").onclick=async()=>{const mins=Number($("tDur").value||0);const name=$("tName").value.trim()||(mins>0?"Token Darurat ("+mins+"m)":"");if(!name)return;const username=$("tUser").value.trim().replace(/^@/,"");const rawToken=$("tTok").value.replace(/\\D/g,"").slice(0,6);const telegramUserId=$("tTg").value.replace(/\\D/g,"");const expiresAtMillis=mins>0?(Date.now()+mins*60000):0;const r=await api("/api/teachers",{method:"POST",body:JSON.stringify({name,username,rawToken,telegramUserId,expiresAtMillis})});const u=(r.teachers&&r.teachers[0]&&r.teachers[0].username)||username||"";$("tName").value="";$("tUser").value="";$("tTok").value="";$("tTg").value="";$("tDur").value="0";showCreds([{name,username:u,token:r.generatedToken||rawToken}]);flash("Tersimpan & sinkron ke APK: "+name+(u?" (@"+u+")":"")+(r.generatedToken?" · Token: "+r.generatedToken:""));loadAll(false);};',
   '$("supSendBtn").onclick=async()=>{const teacherUsername=$("supUser").value.trim().replace(/^@/,"");const text=$("supTxt").value.trim();if(!teacherUsername||!text)return;await api("/api/support/reply",{method:"POST",body:JSON.stringify({teacherUsername,text})});$("supTxt").value="";flash("Balasan dikirim ke aplikasi Guru @"+teacherUsername);loadAll(false);};',
+  '$("printCredsBtn").onclick=()=>openCardModal(lastCredList);',
+  '$("printAllCardsBtn").onclick=()=>openCardModal(allTeachersCache.filter(x=>x.active!==false));',
+  '$("closeCardModalBtn").onclick=()=>$("cardModal").classList.add("hide");',
+  '$("cancelCardModalBtn").onclick=()=>$("cardModal").classList.add("hide");',
+  '$("fillMissingTokBtn").onclick=async()=>{const btn=$("fillMissingTokBtn");btn.disabled=true;btn.textContent="Mengisi token...";let cnt=0;try{for(const item of cardDrafts){if(String(item.token||"").length===6||!item.id)continue;const r=await api("/api/teachers/"+encodeURIComponent(item.id)+"/reset-token",{method:"POST"});if(r&&r.teacher&&r.teacher.token){item.token=String(r.teacher.token);knownTokens[item.id]=item.token;if(item.username)knownTokens[item.username]=item.token;cnt++;}}renderCardModal();flash(cnt>0?(cnt+" token baru dibuat & siap dicetak ke PDF!"):("Semua kartu sudah memiliki token 6 digit."));}catch(e){flash("Gagal mengisi token: "+e.message);}finally{btn.disabled=false;btn.textContent="Reset & Isi Token Otomatis yg Kosong";}};',
+  '$("doPrintCardsBtn").onclick=()=>{const mode=$("cardLayoutSel").value;const sheet=$("printSheet");sheet.textContent="";const wrap=document.createElement("div");wrap.className=mode==="cr80"?"print-cr80":"print-a4-grid";cardDrafts.forEach(item=>wrap.appendChild(buildIdCardEl(item)));sheet.appendChild(wrap);$("printPageStyle").textContent=mode==="cr80"?"@page{size:85.6mm 54mm;margin:0;}":"@page{size:A4 portrait;margin:10mm;}";document.body.classList.add("printing-cards");const cleanup=()=>document.body.classList.remove("printing-cards");window.addEventListener("afterprint",cleanup,{once:true});setTimeout(()=>{window.print();setTimeout(cleanup,1500);},120);};',
   '</script></body></html>'
 ].join('');
 
@@ -1023,6 +1092,7 @@ const TEACHER_HTML = [
   'if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js").catch(()=>{});}',
   'let deferredPwa=null;window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredPwa=e;});',
   '$("pwaInstallBtn").onclick=async()=>{if(deferredPwa){deferredPwa.prompt();await deferredPwa.userChoice;deferredPwa=null;return;}const t=$("pwaTip");t.textContent="Cara pasang di HP (tanpa blokir Play Protect): di Chrome Android klik titik tiga (⋮) pojok kanan atas → pilih Tambahkan ke layar utama / Instal aplikasi. Di iPhone Safari tekan tombol Bagikan → Tambah ke Layar Utama.";t.classList.remove("hide");};',
+  'fetch("/api/health").then(r=>r.json()).then(h=>{if(h&&h.apkUpdatedAtMillis>0){document.querySelectorAll("a[href^=\\"/download/apk\\"]").forEach(a=>{a.href="/download/apk?v="+h.apkUpdatedAtMillis;});}}).catch(()=>{});',
   'const saved=loadSess();if(saved&&saved.token)enterPortal(saved);',
   '</script></body></html>'
 ].join('');
@@ -1090,25 +1160,33 @@ http.createServer((req, res) => {
   }
   if (req.method === 'GET' && (cleanPath === '/download/apk' || cleanPath === '/apk')) {
     const info = resolveApkInfo();
-    if (info.externalUrl) {
-      res.writeHead(302, { Location: info.externalUrl });
-      return res.end();
-    }
     if (info.available && info.filePath) {
       res.writeHead(200, {
         'Content-Type': 'application/vnd.android.package-archive',
         'Content-Disposition': 'attachment; filename="' + info.filename.replace(/[^A-Za-z0-9._-]/g, '_') + '"',
         'Content-Length': info.sizeBytes,
-        'Cache-Control': 'no-cache'
+        'Cache-Control': 'no-store, no-cache, must-revalidate, private, max-age=0',
+        'CDN-Cache-Control': 'no-store',
+        'Cloudflare-CDN-Cache-Control': 'no-store',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+        'ETag': '"' + info.sizeBytes + '-' + (info.updatedAtMillis || 0) + '"'
       });
       return fs.createReadStream(info.filePath).pipe(res);
+    }
+    if (info.externalUrl) {
+      res.writeHead(302, {
+        Location: info.externalUrl,
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+      });
+      return res.end();
     }
     res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
     return res.end('<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>APK Belum Diunggah</title></head><body style="margin:0;background:#FFFCF3;color:#17120C;font-family:system-ui,sans-serif;padding:24px"><div style="max-width:460px;margin:10vh auto;background:#fff;border:1px solid #DFD1AA;border-top:4px solid #9A6000;border-bottom:3px solid #B91C22;border-radius:14px;padding:22px"><h2 style="margin:0 0 8px">File APK Belum Tersedia</h2><p style="color:#473C2E;font-size:14px;line-height:1.5">Admin IT belum mengunggah file APK ke server sekolah. Admin bisa mengunggah langsung melalui <b>Dashboard AdminLTE → File Aplikasi Android (APK)</b> atau menyalin file ke <code>/DATA/AppData/ifp-bkc/IFP-SMK-BKC-Ciawi.apk</code>.</p><div style="display:flex;gap:8px;margin-top:14px"><a href="/guru" style="flex:1;text-align:center;text-decoration:none;background:#9A6000;color:#fff;padding:10px;border-radius:8px;font-weight:700;font-size:14px">Ke Portal Guru</a><a href="/admin" style="flex:1;text-align:center;text-decoration:none;background:#1554A3;color:#fff;padding:10px;border-radius:8px;font-weight:700;font-size:14px">Ke AdminLTE</a></div></div></body></html>');
   }
   if (req.method === 'GET' && cleanPath === '/api/health') {
     const apk = resolveApkInfo();
-    return send(res, 200, { ok: true, server: 'IFP SMK BKC Ciawi', serverTimeMillis: Date.now(), botUsername, announcement: state.announcement || DEFAULT_ANN, apkAvailable: apk.available, apkFilename: apk.filename, apkSizeBytes: apk.sizeBytes });
+    return send(res, 200, { ok: true, server: 'IFP SMK BKC Ciawi', serverTimeMillis: Date.now(), botUsername, announcement: state.announcement || DEFAULT_ANN, apkAvailable: apk.available, apkFilename: apk.filename, apkSizeBytes: apk.sizeBytes, apkUpdatedAtMillis: apk.updatedAtMillis || 0 });
   }
 
   if (req.method === 'POST' && cleanPath === '/api/teachers/login') {
@@ -1242,7 +1320,7 @@ http.createServer((req, res) => {
 
   if (req.method === 'POST' && cleanPath === '/api/apk/upload') {
     const MAX_APK = 80 * 1024 * 1024;
-    const tmpPath = APK_FILE + '.uploading';
+    const tmpPath = APK_FILE + '.uploading.' + Date.now();
     let total = 0;
     let headerChecked = false;
     let aborted = false;
@@ -1251,10 +1329,11 @@ http.createServer((req, res) => {
     function failUpload(code, err) {
       if (aborted) return;
       aborted = true;
-      ws.destroy();
+      try { ws.destroy(); } catch {}
       try { fs.unlinkSync(tmpPath); } catch {}
       send(res, code, { ok: false, error: err });
     }
+    ws.on('error', () => failUpload(500, 'Gagal menulis file APK ke penyimpanan server'));
     req.on('data', chunk => {
       if (aborted) return;
       if (!headerChecked) {
@@ -1265,15 +1344,21 @@ http.createServer((req, res) => {
       }
       total += chunk.length;
       if (total > MAX_APK) return failUpload(413, 'Ukuran APK melebihi batas 80 MB');
-      ws.write(chunk);
+      if (!ws.write(chunk)) {
+        req.pause();
+        ws.once('drain', () => { if (!aborted) req.resume(); });
+      }
     });
     req.on('end', () => {
       if (aborted) return;
       ws.end(() => {
+        if (aborted) return;
         if (total < 1024) return failUpload(400, 'File APK terlalu kecil / kosong');
         try {
+          try { if (fs.existsSync(APK_FILE)) fs.unlinkSync(APK_FILE); } catch {}
           fs.renameSync(tmpPath, APK_FILE);
-          send(res, 200, { ok: true, filename: path.basename(APK_FILE), sizeBytes: total });
+          const st = fs.statSync(APK_FILE);
+          send(res, 200, { ok: true, filename: path.basename(APK_FILE), sizeBytes: st.size, updatedAtMillis: Math.floor(st.mtimeMs || Date.now()) });
         } catch {
           failUpload(500, 'Gagal menyimpan file APK di server');
         }

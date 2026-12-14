@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,11 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.UploadFile
@@ -34,10 +38,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,11 +54,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.DEFAULT_SCHOOL_SERVER_URL
 import com.example.data.TeacherEntry
+import com.example.pdf.TeacherAccessCardData
+import com.example.pdf.TeacherCardPdfGenerator
 import com.example.security.TotpEngine
 import com.example.ui.IssuedTeacherToken
 import com.example.ui.screens.copyToClipboard
 import com.example.ui.theme.MonoFontFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -60,6 +73,7 @@ fun TeacherRosterCard(
     lastIssuedToken: IssuedTeacherToken?,
     importedTeacherSummary: String?,
     hasCasaOsUrl: Boolean,
+    serverUrl: String = DEFAULT_SCHOOL_SERVER_URL,
     onAddTeacher: (name: String, username: String, telegramUserId: String, guestMinutes: Int) -> Unit,
     onImportTeachersXlsx: () -> Unit,
     onDismissImportedSummary: () -> Unit,
@@ -70,10 +84,62 @@ fun TeacherRosterCard(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var teacherName by remember { mutableStateOf("") }
     var teacherUsername by remember { mutableStateOf("") }
     var telegramUserId by remember { mutableStateOf("") }
     var guestMinutes by remember { mutableIntStateOf(0) } // 0 = permanent
+    val knownTokens = remember { mutableStateMapOf<String, String>() }
+    var pendingPdfCards by remember { mutableStateOf<List<TeacherAccessCardData>>(emptyList()) }
+    var pendingSingleCardMode by remember { mutableStateOf(false) }
+
+    LaunchedEffect(lastIssuedToken) {
+        if (lastIssuedToken != null && lastIssuedToken.rawSixDigitToken.length == 6) {
+            if (lastIssuedToken.username.isNotBlank()) {
+                knownTokens[lastIssuedToken.username.lowercase()] = lastIssuedToken.rawSixDigitToken
+            }
+            knownTokens[lastIssuedToken.teacherName.lowercase()] = lastIssuedToken.rawSixDigitToken
+        }
+    }
+
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val cardsToPrint = pendingPdfCards
+        val singleMode = pendingSingleCardMode
+        if (uri != null && cardsToPrint.isNotEmpty()) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        TeacherCardPdfGenerator.writeCardsPdf(
+                            context = context,
+                            outputUri = uri,
+                            cards = cardsToPrint,
+                            portalUrl = serverUrl.ifBlank { DEFAULT_SCHOOL_SERVER_URL },
+                            singleCardPageSize = singleMode
+                        )
+                    }.getOrDefault(false)
+                }
+                onShowMessage(
+                    if (ok) {
+                        "Kartu Akses Guru PDF (${cardsToPrint.size} kartu · 85.6×54mm menyamping) berhasil disimpan!"
+                    } else {
+                        "Gagal menyimpan file PDF kartu akses guru"
+                    }
+                )
+            }
+        }
+    }
+
+    fun launchPdfExport(cards: List<TeacherAccessCardData>, fileName: String, singleCardSize: Boolean) {
+        if (cards.isEmpty()) {
+            onShowMessage("Belum ada data guru untuk dicetak kartunya")
+            return
+        }
+        pendingPdfCards = cards
+        pendingSingleCardMode = singleCardSize
+        savePdfLauncher.launch(fileName)
+    }
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -216,6 +282,42 @@ fun TeacherRosterCard(
                             )
                             Spacer(modifier = Modifier.size(8.dp))
                             Text("Salin untuk WA / Telegram")
+                        }
+
+                        Button(
+                            onClick = {
+                                val slug = (lastIssuedToken.username.ifBlank { lastIssuedToken.teacherName })
+                                    .lowercase()
+                                    .replace(Regex("[^a-z0-9]+"), "-")
+                                    .trim('-')
+                                    .ifBlank { "guru" }
+                                val isTemp = !lastIssuedToken.expiresLabel.contains("tetap", ignoreCase = true)
+                                launchPdfExport(
+                                    cards = listOf(
+                                        TeacherAccessCardData(
+                                            name = lastIssuedToken.teacherName,
+                                            username = lastIssuedToken.username,
+                                            sixDigitToken = lastIssuedToken.rawSixDigitToken,
+                                            badgeLabel = if (isTemp) "BERJANGKA" else "GURU TETAP"
+                                        )
+                                    ),
+                                    fileName = "kartu-akses-$slug-cr80.pdf",
+                                    singleCardSize = true
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("export_issued_teacher_card_pdf_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PictureAsPdf,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("Simpan Kartu ID Menyamping (PDF 85.6×54mm)")
                         }
                     }
                 }
@@ -386,6 +488,39 @@ fun TeacherRosterCard(
             )
 
             if (teachers.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = {
+                        val allCards = teachers.filter { it.active }.map { t ->
+                            val tok = knownTokens[t.username.lowercase()]
+                                ?: knownTokens[t.name.lowercase()]
+                                ?: ""
+                            TeacherAccessCardData(
+                                name = t.name,
+                                username = t.username,
+                                sixDigitToken = tok,
+                                badgeLabel = if (t.expiresAtMillis > 0L) "BERJANGKA" else "GURU TETAP"
+                            )
+                        }
+                        launchPdfExport(
+                            cards = allCards,
+                            fileName = "kartu-akses-guru-smk-bkc-a4.pdf",
+                            singleCardSize = false
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("export_all_teacher_cards_pdf_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PictureAsPdf,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("Cetak Semua Kartu Akses PDF (A4 · 85.6×54mm)")
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     teachers.forEach { teacher ->
@@ -445,6 +580,37 @@ fun TeacherRosterCard(
                                 }
 
                                 Row {
+                                    IconButton(
+                                        onClick = {
+                                            val tok = knownTokens[teacher.username.lowercase()]
+                                                ?: knownTokens[teacher.name.lowercase()]
+                                                ?: ""
+                                            val slug = (teacher.username.ifBlank { teacher.name })
+                                                .lowercase()
+                                                .replace(Regex("[^a-z0-9]+"), "-")
+                                                .trim('-')
+                                                .ifBlank { "guru" }
+                                            launchPdfExport(
+                                                cards = listOf(
+                                                    TeacherAccessCardData(
+                                                        name = teacher.name,
+                                                        username = teacher.username,
+                                                        sixDigitToken = tok,
+                                                        badgeLabel = if (teacher.expiresAtMillis > 0L) "BERJANGKA" else "GURU TETAP"
+                                                    )
+                                                ),
+                                                fileName = "kartu-akses-$slug-cr80.pdf",
+                                                singleCardSize = true
+                                            )
+                                        },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Badge,
+                                            contentDescription = "Cetak Kartu ID PDF untuk ${teacher.name}",
+                                            tint = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
                                     IconButton(
                                         onClick = { onRotateToken(teacher) },
                                         modifier = Modifier.minimumInteractiveComponentSize()

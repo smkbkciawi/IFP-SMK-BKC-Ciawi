@@ -334,6 +334,7 @@ fun AdminSettingsScreen(
                                     lastIssuedToken = uiState.lastIssuedTeacherToken,
                                     importedTeacherSummary = uiState.importedTeacherSummary,
                                     hasCasaOsUrl = uiState.config.casaOsUrl.isNotBlank(),
+                                    serverUrl = uiState.config.casaOsUrl,
                                     onAddTeacher = onAddTeacher,
                                     onImportTeachersXlsx = { importTeachersLauncher.launch(excelMimeTypes) },
                                     onDismissImportedSummary = onDismissImportedSummary,
