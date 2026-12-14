@@ -71,6 +71,8 @@ class ConfigRepository(private val context: Context) {
         val ADMIN_TODOS_JSON = stringPreferencesKey("admin_todos_json")
         val SCHOOL_ANNOUNCEMENT = stringPreferencesKey("school_announcement")
         val DEMO_SEEDED = booleanPreferencesKey("demo_seeded_v1")
+        val PENDING_SERVER_LOCK_SYNC = booleanPreferencesKey("pending_server_lock_sync")
+        val LAST_KNOWN_BOOT_COUNT = intPreferencesKey("last_known_boot_count")
     }
 
     val configFlow: Flow<AppConfig> = context.ifpGuardDataStore.data.map { prefs ->
@@ -115,7 +117,9 @@ class ConfigRepository(private val context: Context) {
             pendingAlerts = alerts,
             adminTodos = todos,
             schoolAnnouncement = prefs[Keys.SCHOOL_ANNOUNCEMENT]?.takeIf { it.isNotBlank() }
-                ?: DEFAULT_SCHOOL_ANNOUNCEMENT
+                ?: DEFAULT_SCHOOL_ANNOUNCEMENT,
+            pendingServerLockSync = prefs[Keys.PENDING_SERVER_LOCK_SYNC] ?: false,
+            lastKnownBootCount = prefs[Keys.LAST_KNOWN_BOOT_COUNT] ?: -1
         )
     }
 
@@ -473,6 +477,7 @@ class ConfigRepository(private val context: Context) {
             prefs[Keys.ACTIVE_TEACHER_NAME] = teacherName.trim()
             prefs[Keys.FAILED_ATTEMPTS] = 0
             prefs[Keys.COOLDOWN_UNTIL] = 0L
+            prefs[Keys.PENDING_SERVER_LOCK_SYNC] = false
         }
     }
 
@@ -484,11 +489,27 @@ class ConfigRepository(private val context: Context) {
         }
     }
 
-    suspend fun lockScreen() {
+    suspend fun lockScreen(pendingServerSync: Boolean = false) {
         context.ifpGuardDataStore.edit { prefs ->
             prefs[Keys.IS_LOCKED] = true
             prefs[Keys.UNLOCK_EXPIRES_AT] = 0L
             prefs[Keys.ACTIVE_TEACHER_NAME] = ""
+            if (pendingServerSync) {
+                prefs[Keys.PENDING_SERVER_LOCK_SYNC] = true
+            }
+        }
+    }
+
+    suspend fun clearPendingServerLockSync() {
+        context.ifpGuardDataStore.edit { prefs ->
+            prefs[Keys.PENDING_SERVER_LOCK_SYNC] = false
+        }
+    }
+
+    suspend fun saveBootCount(bootCount: Int) {
+        if (bootCount < 0) return
+        context.ifpGuardDataStore.edit { prefs ->
+            prefs[Keys.LAST_KNOWN_BOOT_COUNT] = bootCount
         }
     }
 

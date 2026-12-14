@@ -92,7 +92,9 @@ data class AppConfig(
     val teachers: List<TeacherEntry> = emptyList(),
     val pendingAlerts: List<SecurityAlertEvent> = emptyList(),
     val adminTodos: List<AdminTodoItem> = emptyList(),
-    val schoolAnnouncement: String = DEFAULT_SCHOOL_ANNOUNCEMENT
+    val schoolAnnouncement: String = DEFAULT_SCHOOL_ANNOUNCEMENT,
+    val pendingServerLockSync: Boolean = false,
+    val lastKnownBootCount: Int = -1
 )
 
 @JsonClass(generateAdapter = true)

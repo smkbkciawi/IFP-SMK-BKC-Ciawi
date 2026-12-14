@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ApiResult
@@ -131,6 +132,30 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val initialSecret = repository.ensureTotpSecretInitialized()
             _uiState.update { it.copy(generatedPreviewSecret = initialSecret) }
+
+            val appContext = getApplication<Application>()
+            val currentBootCount = runCatching {
+                Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
+            }.getOrDefault(-1)
+            val bootCfg = repository.getCurrentConfig()
+            if (currentBootCount > 0) {
+                if (bootCfg.isSetupComplete &&
+                    bootCfg.role == AppRole.IFP &&
+                    bootCfg.lastKnownBootCount > 0 &&
+                    currentBootCount != bootCfg.lastKnownBootCount
+                ) {
+                    repository.lockScreen(pendingServerSync = true)
+                    KioskController.syncKioskState(
+                        context = appContext,
+                        isIfpRole = true,
+                        isLocked = true
+                    )
+                }
+                if (currentBootCount != bootCfg.lastKnownBootCount) {
+                    repository.saveBootCount(currentBootCount)
+                }
+            }
+
             repository.configFlow.collect { config ->
                 val now = System.currentTimeMillis()
                 val totpCode = computeLiveTotp(config, now)
@@ -505,6 +530,35 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 return
+            }
+            if (config.role == AppRole.IFP &&
+                config.isSetupComplete &&
+                config.isLocked &&
+                config.pendingServerLockSync
+            ) {
+                val lockSyncRes = callAdminApiWithLanFallback(config) { url ->
+                    apiClient.remoteLock(
+                        baseUrl = url,
+                        apiToken = config.casaOsApiToken,
+                        deviceId = config.deviceId,
+                        roomName = config.roomName,
+                        reason = "device_reboot_lock_sync"
+                    )
+                }
+                if (lockSyncRes is ApiResult.Success) {
+                    repository.clearPendingServerLockSync()
+                } else {
+                    if (lockSyncRes is ApiResult.NetworkError) {
+                        _uiState.update {
+                            it.copy(
+                                connectionState = ConnectionState.OFFLINE,
+                                syncErrorMessage = "Menunggu Wi-Fi untuk menyinkronkan kunci perangkat ke CasaOS..."
+                            )
+                        }
+                    }
+                    // Never read stale remote unlock status until server receives our reboot/local lock
+                    return
+                }
             }
             when (
                 val res = callAdminApiWithLanFallback(config) { url ->
@@ -1391,7 +1445,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val cfg = repository.getCurrentConfig()
             val previousTeacher = cfg.activeTeacherName
-            repository.lockScreen()
+            repository.lockScreen(pendingServerSync = notifyServer)
             _uiState.update {
                 it.copy(
                     enteredToken = "",
@@ -1409,7 +1463,9 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         reason = "ifp_manual_lock"
                     )
                 }
-                if (res !is ApiResult.Success) {
+                if (res is ApiResult.Success) {
+                    repository.clearPendingServerLockSync()
+                } else {
                     repository.enqueueAlert(
                         type = "SCREEN_LOCKED",
                         actorName = previousTeacher.ifBlank { "Sistem" },

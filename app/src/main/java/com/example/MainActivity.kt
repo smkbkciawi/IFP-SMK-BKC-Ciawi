@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == ACTION_LOCK_NOW) {
-            viewModel.lockIfpScreen(notifyServer = false, reason = "Layar dikunci")
+            viewModel.lockIfpScreen(notifyServer = true, reason = "Layar dikunci otomatis")
         }
     }
 

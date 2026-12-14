@@ -216,7 +216,7 @@ class SessionGuardService : Service() {
 
     private suspend fun triggerLockAndNotifyServer(reason: String = "session_ended") {
         val config = repository.getCurrentConfig()
-        repository.lockScreen()
+        repository.lockScreen(pendingServerSync = true)
         KioskController.syncKioskState(
             context = this,
             isIfpRole = true,
@@ -231,6 +231,10 @@ class SessionGuardService : Service() {
                     roomName = config.roomName,
                     reason = reason
                 )
+                if (res is ApiResult.Success) {
+                    repository.clearPendingServerLockSync()
+                    break
+                }
                 if (res !is ApiResult.NetworkError) break
             }
         }
