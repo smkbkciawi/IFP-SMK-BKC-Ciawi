@@ -469,14 +469,15 @@ fun SetupWizardScreen(
                             }
 
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val looksLikePairingDigits = apiTokenInput.isNotEmpty() && apiTokenInput.length <= 6 && apiTokenInput.all { it.isDigit() }
                                 OutlinedTextField(
                                     value = apiTokenInput,
                                     onValueChange = {
                                         apiTokenInput = it.take(128)
                                         ifpValidationError = null
                                     },
-                                    label = { Text("API Token Sekolah (CasaOS)") },
-                                    placeholder = { Text("Tempel token dari terminal PuTTY server") },
+                                    label = { Text("Kode Pairing 6 Digit (atau API Token)") },
+                                    placeholder = { Text("Ketik 6 angka dari Web Admin / Bot Telegram /pair") },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Rounded.Key,
@@ -492,14 +493,14 @@ fun SetupWizardScreen(
                                         ) {
                                             Icon(
                                                 imageVector = if (showApiToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                                contentDescription = if (showApiToken) "Sembunyikan API Token" else "Tampilkan API Token"
+                                                contentDescription = if (showApiToken) "Sembunyikan Kode" else "Tampilkan Kode"
                                             )
                                         }
                                     },
-                                    visualTransformation = if (showApiToken) VisualTransformation.None else PasswordVisualTransformation(),
+                                    visualTransformation = if (showApiToken || looksLikePairingDigits) VisualTransformation.None else PasswordVisualTransformation(),
                                     singleLine = true,
                                     supportingText = {
-                                        Text("Otomatis sinkron ke ${uiState.config.casaOsUrl.ifBlank { "https://ifp.adminbkc.web.id" }} (kosongkan jika mode offline)")
+                                        Text("Cukup ketik 6 angka dari Dashboard Web Admin atau /pair di Telegram (berlaku 10 mnt), atau tempel API Token. Otomatis sinkron ke ${uiState.config.casaOsUrl.ifBlank { "https://ifp.adminbkc.web.id" }}.")
                                     },
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier

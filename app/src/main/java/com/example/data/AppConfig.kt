@@ -297,3 +297,26 @@ data class SendSupportMessageResponse(
     val message: SupportMessageDto? = null,
     val messages: List<SupportMessageDto> = emptyList()
 )
+
+@JsonClass(generateAdapter = true)
+data class PairingRedeemRequest(
+    val code: String,
+    val className: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class PairingRedeemResponse(
+    val ok: Boolean = false,
+    val paired: Boolean = false,
+    val error: String? = null,
+    val apiToken: String = "",
+    val deviceId: String = "",
+    val roomName: String = "",
+    val totpSecret: String = "",
+    val totpPeriodSeconds: Int = 900,
+    val botUsername: String = "",
+    val announcement: String = "",
+    val classes: List<ClassRoomEntry> = emptyList(),
+    val teachers: List<TeacherEntry> = emptyList()
+)
+

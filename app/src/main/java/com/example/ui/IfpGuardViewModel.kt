@@ -696,6 +696,11 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun isSixDigitPairingCode(raw: String): Boolean {
+        val clean = raw.trim()
+        return clean.length == 6 && clean.all { it.isDigit() }
+    }
+
     fun fetchClassesForPairing(url: String, apiToken: String) {
         viewModelScope.launch {
             val cleanUrl = url.trim().trimEnd('/').ifBlank { DEFAULT_SCHOOL_SERVER_URL }
@@ -705,9 +710,50 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             }
             _uiState.update { it.copy(isFetchingPairingClasses = true, pairingStatusMessage = null) }
             val existingCfg = repository.getCurrentConfig()
+            val trimmedInput = apiToken.trim()
+            if (isSixDigitPairingCode(trimmedInput)) {
+                when (
+                    val redeem = callAdminApiWithLanFallback(existingCfg.copy(casaOsUrl = cleanUrl)) { targetUrl ->
+                        apiClient.redeemPairingCode(targetUrl, trimmedInput, "")
+                    }
+                ) {
+                    is ApiResult.Success -> {
+                        val list = redeem.data.classes
+                        val msg = if (list.isNotEmpty()) {
+                            "Kode Pairing valid! ${list.size} kelas berhasil dimuat dari CasaOS"
+                        } else {
+                            "Kode Pairing valid! Terhubung ke CasaOS · Ketik nama kelas baru"
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isFetchingPairingClasses = false,
+                                pairingClasses = list,
+                                pairingStatusMessage = msg
+                            )
+                        }
+                    }
+                    is ApiResult.HttpError -> {
+                        _uiState.update {
+                            it.copy(
+                                isFetchingPairingClasses = false,
+                                pairingStatusMessage = "Kode Pairing 6 digit salah atau sudah kedaluwarsa · Buat kode baru di Web Admin atau ketik /pair di Bot Telegram"
+                            )
+                        }
+                    }
+                    is ApiResult.NetworkError -> {
+                        _uiState.update {
+                            it.copy(
+                                isFetchingPairingClasses = false,
+                                pairingStatusMessage = "Server CasaOS belum terjangkau · Tetap bisa lanjut mode lokal"
+                            )
+                        }
+                    }
+                }
+                return@launch
+            }
             when (
                 val res = callAdminApiWithLanFallback(existingCfg.copy(casaOsUrl = cleanUrl)) { targetUrl ->
-                    apiClient.fetchClasses(targetUrl, apiToken.trim())
+                    apiClient.fetchClasses(targetUrl, trimmedInput)
                 }
             ) {
                 is ApiResult.Success -> {
@@ -729,7 +775,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     _uiState.update {
                         it.copy(
                             isFetchingPairingClasses = false,
-                            pairingStatusMessage = "API Token Sekolah ditolak (HTTP ${res.code}) · Periksa token dari PuTTY"
+                            pairingStatusMessage = "Kode Pairing / API Token ditolak (HTTP ${res.code}) · Buat kode 6 digit di Web Admin atau /pair di Telegram"
                         )
                     }
                 }
@@ -769,7 +815,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
 
             val cleanClass = className.trim().ifBlank { existingCfg.roomName.ifBlank { "X Farmasi 1" } }
             val cleanUrl = casaOsUrl.trim().trimEnd('/').ifBlank { existingCfg.casaOsUrl.ifBlank { DEFAULT_SCHOOL_SERVER_URL } }
-            val cleanToken = casaOsApiToken.trim().ifBlank { existingCfg.casaOsApiToken }
+            var cleanToken = casaOsApiToken.trim().ifBlank { existingCfg.casaOsApiToken }
 
             var resolvedSecret = existingCfg.totpSecret
                 .takeIf { TotpEngine.isValidSecret(it) }
@@ -782,28 +828,56 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             var pairedOnline = false
 
             if (cleanUrl.isNotBlank() && apiClient.isValidServerUrl(cleanUrl)) {
-                val pairRes = callAdminApiWithLanFallback(existingCfg.copy(casaOsUrl = cleanUrl)) { url ->
-                    apiClient.pairDevice(url, cleanToken, cleanClass)
-                }
-                when {
-                    pairRes is ApiResult.Success && pairRes.data.paired -> {
-                        val p = pairRes.data
-                        if (TotpEngine.isValidSecret(p.totpSecret)) resolvedSecret = p.totpSecret
-                        if (p.totpPeriodSeconds >= 60) resolvedPeriod = p.totpPeriodSeconds
-                        if (p.botUsername.isNotBlank()) resolvedBot = p.botUsername
-                        if (p.roomName.isNotBlank()) resolvedRoom = p.roomName
-                        if (p.classes.isNotEmpty()) syncedClasses = p.classes
-                        if (p.teachers.isNotEmpty()) syncedTeachers = p.teachers
-                        pairedOnline = true
+                if (isSixDigitPairingCode(cleanToken)) {
+                    val redeemRes = callAdminApiWithLanFallback(existingCfg.copy(casaOsUrl = cleanUrl)) { url ->
+                        apiClient.redeemPairingCode(url, cleanToken, cleanClass)
                     }
-                    pairRes is ApiResult.HttpError && cleanToken.isNotBlank() -> {
-                        _uiState.update {
-                            it.copy(
-                                isPairingSubmitting = false,
-                                pairingStatusMessage = "API Token Sekolah ditolak server (HTTP ${pairRes.code}) · Periksa kembali token dari CasaOS"
-                            )
+                    when {
+                        redeemRes is ApiResult.Success && redeemRes.data.ok -> {
+                            val p = redeemRes.data
+                            if (p.apiToken.isNotBlank()) cleanToken = p.apiToken
+                            if (TotpEngine.isValidSecret(p.totpSecret)) resolvedSecret = p.totpSecret
+                            if (p.totpPeriodSeconds >= 60) resolvedPeriod = p.totpPeriodSeconds
+                            if (p.botUsername.isNotBlank()) resolvedBot = p.botUsername
+                            if (p.roomName.isNotBlank()) resolvedRoom = p.roomName
+                            if (p.classes.isNotEmpty()) syncedClasses = p.classes
+                            if (p.teachers.isNotEmpty()) syncedTeachers = p.teachers
+                            pairedOnline = true
                         }
-                        return@launch
+                        redeemRes is ApiResult.HttpError -> {
+                            _uiState.update {
+                                it.copy(
+                                    isPairingSubmitting = false,
+                                    pairingStatusMessage = "Kode Pairing 6 digit tidak valid atau sudah kedaluwarsa · Buat kode baru di Web Admin atau /pair di Telegram"
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                } else {
+                    val pairRes = callAdminApiWithLanFallback(existingCfg.copy(casaOsUrl = cleanUrl)) { url ->
+                        apiClient.pairDevice(url, cleanToken, cleanClass)
+                    }
+                    when {
+                        pairRes is ApiResult.Success && pairRes.data.paired -> {
+                            val p = pairRes.data
+                            if (TotpEngine.isValidSecret(p.totpSecret)) resolvedSecret = p.totpSecret
+                            if (p.totpPeriodSeconds >= 60) resolvedPeriod = p.totpPeriodSeconds
+                            if (p.botUsername.isNotBlank()) resolvedBot = p.botUsername
+                            if (p.roomName.isNotBlank()) resolvedRoom = p.roomName
+                            if (p.classes.isNotEmpty()) syncedClasses = p.classes
+                            if (p.teachers.isNotEmpty()) syncedTeachers = p.teachers
+                            pairedOnline = true
+                        }
+                        pairRes is ApiResult.HttpError && cleanToken.isNotBlank() -> {
+                            _uiState.update {
+                                it.copy(
+                                    isPairingSubmitting = false,
+                                    pairingStatusMessage = "API Token Sekolah ditolak server (HTTP ${pairRes.code}) · Gunakan Kode Pairing 6 digit dari Web Admin / Telegram /pair"
+                                )
+                            }
+                            return@launch
+                        }
                     }
                 }
             }
@@ -2211,22 +2285,46 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         newAdminPin: String?
     ) {
         viewModelScope.launch {
+            val cleanUrl = casaOsUrl.trim().trimEnd('/')
+            var resolvedApiToken = casaOsApiToken.trim()
+            var resolvedBot = telegramBotUsername
+            var resolvedSecret = totpSecret
+            var resolvedPeriod = totpPeriodSeconds
+            if (isSixDigitPairingCode(resolvedApiToken) && cleanUrl.isNotBlank() && apiClient.isValidServerUrl(cleanUrl)) {
+                val probeCfg = repository.getCurrentConfig().copy(casaOsUrl = cleanUrl)
+                val redeem = callAdminApiWithLanFallback(probeCfg) { target ->
+                    apiClient.redeemPairingCode(target, resolvedApiToken, roomName)
+                }
+                if (redeem is ApiResult.Success && redeem.data.ok) {
+                    if (redeem.data.apiToken.isNotBlank()) resolvedApiToken = redeem.data.apiToken
+                    if (TotpEngine.isValidSecret(redeem.data.totpSecret)) resolvedSecret = redeem.data.totpSecret
+                    if (redeem.data.totpPeriodSeconds >= 60) resolvedPeriod = redeem.data.totpPeriodSeconds
+                    if (redeem.data.botUsername.isNotBlank()) resolvedBot = redeem.data.botUsername
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            connectionTestMessage = "Kode Pairing 6 digit tidak valid atau sudah kedaluwarsa · Buat kode baru di Web Admin atau /pair di Telegram"
+                        )
+                    }
+                    return@launch
+                }
+            }
             repository.updateSettings(
                 role = role,
                 deviceId = deviceId,
                 roomName = roomName,
                 casaOsUrl = casaOsUrl,
-                casaOsApiToken = casaOsApiToken,
-                telegramBotUsername = telegramBotUsername,
-                totpSecret = totpSecret,
-                totpPeriodSeconds = totpPeriodSeconds,
+                casaOsApiToken = resolvedApiToken,
+                telegramBotUsername = resolvedBot,
+                totpSecret = resolvedSecret,
+                totpPeriodSeconds = resolvedPeriod,
                 defaultSessionMinutes = defaultSessionMinutes,
                 newAdminPin = newAdminPin
             )
             if (!newAdminPin.isNullOrBlank() && newAdminPin != "1234") {
                 repository.setAdminTodoDone("todo_change_pin", true)
             }
-            if (telegramBotUsername.isNotBlank()) {
+            if (resolvedBot.isNotBlank()) {
                 repository.setAdminTodoDone("todo_telegram_bot", true)
             }
             val updatedCfg = repository.getCurrentConfig()
@@ -2261,11 +2359,36 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             }
             _uiState.update { it.copy(isTestingConnection = true, connectionTestMessage = null) }
             val probeCfg = repository.getCurrentConfig().copy(casaOsUrl = url.trim().trimEnd('/'))
-            val health = callAdminApiWithLanFallback(probeCfg) { target -> apiClient.pingHealth(target, apiToken) }
+            val trimmedInput = apiToken.trim()
+            if (isSixDigitPairingCode(trimmedInput)) {
+                val redeem = callAdminApiWithLanFallback(probeCfg) { target ->
+                    apiClient.redeemPairingCode(target, trimmedInput, "")
+                }
+                val msg = when (redeem) {
+                    is ApiResult.Success -> {
+                        repository.setAdminTodoDone("todo_deploy_casaos", true)
+                        if (redeem.data.botUsername.isNotBlank()) {
+                            repository.setAdminTodoDone("todo_telegram_bot", true)
+                        }
+                        val botNote = redeem.data.botUsername.takeIf { it.isNotBlank() }?.let { " · Bot @$it" }.orEmpty()
+                        "Kode Pairing 6 digit valid$botNote! Tekan Simpan Pengaturan untuk menyimpan token permanen & sinkron penuh."
+                    }
+                    is ApiResult.HttpError -> "Kode Pairing 6 digit salah atau sudah kedaluwarsa · Buat kode baru di Web Admin atau /pair di Telegram"
+                    is ApiResult.NetworkError -> "Tidak bisa terhubung · Pastikan server menyala & jaringan aktif"
+                }
+                _uiState.update {
+                    it.copy(
+                        isTestingConnection = false,
+                        connectionTestMessage = msg
+                    )
+                }
+                return@launch
+            }
+            val health = callAdminApiWithLanFallback(probeCfg) { target -> apiClient.pingHealth(target, trimmedInput) }
             val msg = when (health) {
                 is ApiResult.Success -> {
                     val botNote = health.data.botUsername?.takeIf { it.isNotBlank() }?.let { " · Bot @$it" }.orEmpty()
-                    val authCheck = callAdminApiWithLanFallback(probeCfg) { target -> apiClient.fetchTeachers(target, apiToken) }
+                    val authCheck = callAdminApiWithLanFallback(probeCfg) { target -> apiClient.fetchTeachers(target, trimmedInput) }
                     when (authCheck) {
                         is ApiResult.Success -> {
                             repository.setAdminTodoDone("todo_deploy_casaos", true)

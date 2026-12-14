@@ -341,6 +341,24 @@ class CasaOsApiClient {
         )
     }
 
+    suspend fun redeemPairingCode(
+        baseUrl: String,
+        code: String,
+        className: String = ""
+    ): ApiResult<PairingRedeemResponse> {
+        return post(
+            baseUrl = baseUrl,
+            path = "/api/pairing/redeem",
+            apiToken = "",
+            bodyObj = PairingRedeemRequest(
+                code = code.filter { it.isDigit() }.take(6),
+                className = className.trim()
+            ),
+            bodyClass = PairingRedeemRequest::class.java,
+            responseClass = PairingRedeemResponse::class.java
+        )
+    }
+
     private suspend fun <R> get(
         baseUrl: String,
         path: String,

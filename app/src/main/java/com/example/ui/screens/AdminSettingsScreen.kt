@@ -1434,12 +1434,15 @@ private fun AdminServerTab(
                 .fillMaxWidth()
                 .testTag("admin_casaos_url_input")
         )
+        val looksLikePairingCode = casaOsApiToken.isNotEmpty() && casaOsApiToken.length <= 6 && casaOsApiToken.all { it.isDigit() }
         OutlinedTextField(
             value = casaOsApiToken,
             onValueChange = { casaOsApiToken = it },
-            label = { Text("API Token CasaOS") },
+            label = { Text("Kode Pairing 6 Digit atau API Token CasaOS") },
+            placeholder = { Text("Ketik 6 angka (/pair) atau tempel API Token") },
+            supportingText = { Text("Jika mengetik Kode Pairing 6 digit dari Web Admin / Bot Telegram, token permanen otomatis tersimpan saat Simpan Pengaturan.") },
             singleLine = true,
-            visualTransformation = if (showApiToken) VisualTransformation.None else PasswordVisualTransformation(),
+            visualTransformation = if (showApiToken || looksLikePairingCode) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(
                     onClick = { showApiToken = !showApiToken },
