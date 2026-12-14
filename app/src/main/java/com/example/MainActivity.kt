@@ -41,7 +41,6 @@ import com.example.ui.screens.AdminSettingsScreen
 import com.example.ui.screens.IfpLockScreen
 import com.example.ui.screens.IfpUnlockedScreen
 import com.example.ui.screens.SetupWizardScreen
-import com.example.ui.screens.TeacherControlScreen
 import com.example.ui.theme.IfpGuardTheme
 
 class MainActivity : ComponentActivity() {
@@ -144,15 +143,14 @@ private fun IfpGuardAppRoot(
     )
 
     // Opsi B: Keep IFP screen continuously awake while app is open (follows physical power button / IFP schedule)
-    val shouldKeepScreenOn = uiState.isLoaded && uiState.config.role == AppRole.IFP
+    val shouldKeepScreenOn = uiState.isLoaded
     LaunchedEffect(shouldKeepScreenOn) {
         onSyncKeepScreenOn(shouldKeepScreenOn)
     }
 
-    // Enforce Android 13 Lock Task Mode only when in IFP mode, locked, and not inside Admin settings
+    // Enforce Android 13 Lock Task Mode only when IFP is locked and not inside Admin settings
     val shouldEnforceKioskLock = uiState.isLoaded &&
         uiState.config.isSetupComplete &&
-        uiState.config.role == AppRole.IFP &&
         uiState.config.isLocked &&
         !uiState.showAdminSettings &&
         !uiState.isMaintenanceUnlocked
@@ -162,10 +160,9 @@ private fun IfpGuardAppRoot(
     }
 
     // Request POST_NOTIFICATIONS on Android 13+ when IFP enters unlocked mode so quick-lock notification is visible
-    LaunchedEffect(uiState.config.isSetupComplete, uiState.config.role, uiState.config.isLocked) {
+    LaunchedEffect(uiState.config.isSetupComplete, uiState.config.isLocked) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             uiState.config.isSetupComplete &&
-            uiState.config.role == AppRole.IFP &&
             !uiState.config.isLocked
         ) {
             val granted = ContextCompat.checkSelfPermission(
@@ -214,6 +211,13 @@ private fun IfpGuardAppRoot(
                         onSyncTwoWay = { forceMerge ->
                             viewModel.syncAllWithServer(forceMergeLocalToServer = forceMerge, silent = false)
                         },
+                        onSilentRefreshFromServer = {
+                            viewModel.syncAllWithServer(forceMergeLocalToServer = false, silent = true)
+                        },
+                        onRedeemQrPairing = { rawQr ->
+                            viewModel.redeemQrPairingPayload(rawQr)
+                        },
+                        onRunSyncDiagnostics = viewModel::runSyncDiagnostics,
                         onImportClassesUri = viewModel::importClassesFromUri,
                         onAddTeacher = viewModel::addTeacherWithToken,
                         onImportTeachersUri = viewModel::importTeachersFromUri,
@@ -243,30 +247,10 @@ private fun IfpGuardAppRoot(
                     SetupWizardScreen(
                         uiState = uiState,
                         onOpenAdmin = viewModel::openAdminPinDialog,
-                        onTeacherLogin = viewModel::loginAsTeacher,
-                        onClearTeacherLoginError = viewModel::clearTeacherLoginError,
                         onFetchPairingClasses = viewModel::fetchClassesForPairing,
+                        onRedeemQrPairing = viewModel::redeemQrPairingPayload,
                         onCompleteSimpleSetup = viewModel::completeSimpleSetup,
                         onReopenUpdatePopup = viewModel::reopenAppUpdatePopup
-                    )
-                }
-                uiState.config.role == AppRole.TEACHER -> {
-                    TeacherControlScreen(
-                        uiState = uiState,
-                        onSelectTargetDevice = viewModel::selectTargetDevice,
-                        onSelectDuration = viewModel::selectUnlockDuration,
-                        onRemoteUnlock = viewModel::sendRemoteUnlock,
-                        onRemoteLock = viewModel::sendRemoteLock,
-                        onQrScanned = viewModel::handleScannedQrPayload,
-                        onRefreshServer = viewModel::refreshTeacherServerState,
-                        onSendSupportMessage = viewModel::sendSupportMessageToAdmin,
-                        onRefreshSupportMessages = viewModel::refreshSupportMessages,
-                        onMarkSupportChatRead = viewModel::markSupportChatRead,
-                        onOpenAdmin = viewModel::openAdminPinDialog,
-                        onLogout = viewModel::logoutTeacherMode,
-                        onInstallAppUpdate = viewModel::installAvailableAppUpdate,
-                        onReopenUpdatePopup = viewModel::reopenAppUpdatePopup,
-                        onShowMessage = viewModel::showMessage
                     )
                 }
                 uiState.config.isLocked -> {

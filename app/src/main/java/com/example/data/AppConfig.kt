@@ -74,7 +74,7 @@ data class AppConfig(
     val telegramBotUsername: String = "",
     val totpSecret: String = "",
     val totpPeriodSeconds: Int = 900,
-    val defaultSessionMinutes: Int = 90,
+    val defaultSessionMinutes: Int = 0,
     val lockOnScreenOff: Boolean = true,
     val adminPinSalt: String = "",
     val adminPinHash: String = "",
@@ -102,6 +102,7 @@ data class AppConfig(
 data class HealthResponse(
     val ok: Boolean = false,
     val server: String? = null,
+    val serverVersion: String? = null,
     val serverTimeMillis: Long? = null,
     val botUsername: String? = null,
     val announcement: String? = null,
@@ -321,4 +322,33 @@ data class PairingRedeemResponse(
     val classes: List<ClassRoomEntry> = emptyList(),
     val teachers: List<TeacherEntry> = emptyList()
 )
+
+@JsonClass(generateAdapter = true)
+data class TeacherSyncResponse(
+    val synced: Boolean = false,
+    val totpSecret: String = "",
+    val totpPeriodSeconds: Int = 900,
+    val botUsername: String = "",
+    val announcement: String = "",
+    val classes: List<ClassRoomEntry> = emptyList(),
+    val devices: List<DeviceStatusDto> = emptyList(),
+    val teacher: TeacherEntry? = null
+)
+
+data class SyncDiagnosticReport(
+    val checkedAtMillis: Long = System.currentTimeMillis(),
+    val internetOk: Boolean = false,
+    val internetDetail: String = "",
+    val serverReachable: Boolean = false,
+    val resolvedServerUrl: String = "",
+    val serverDetail: String = "",
+    val authOk: Boolean = false,
+    val authDetail: String = "",
+    val localTeacherCount: Int = 0,
+    val serverTeacherCount: Int? = null,
+    val localClassCount: Int = 0,
+    val serverClassCount: Int? = null,
+    val summaryAdvice: String = ""
+)
+
 

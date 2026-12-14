@@ -1,10 +1,11 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.BackHandler
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,20 +22,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,7 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -67,6 +64,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.AppRole
 import com.example.data.ClassRoomEntry
@@ -75,6 +73,7 @@ import com.example.ui.components.GlassBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassPill
 import com.example.ui.components.InternetServerStatusPill
+import com.example.ui.components.QrScannerOverlay
 import com.example.ui.components.VersionTagBadge
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,9 +81,8 @@ import com.example.ui.components.VersionTagBadge
 fun SetupWizardScreen(
     uiState: IfpGuardUiState,
     onOpenAdmin: () -> Unit,
-    onTeacherLogin: (username: String, password: String, rememberMe: Boolean) -> Unit,
-    onClearTeacherLoginError: () -> Unit,
     onFetchPairingClasses: (url: String, apiToken: String) -> Unit = { _, _ -> },
+    onRedeemQrPairing: (rawQr: String, className: String) -> Unit = { _, _ -> },
     onCompleteSimpleSetup: (
         role: AppRole,
         className: String,
@@ -94,9 +92,16 @@ fun SetupWizardScreen(
     ) -> Unit,
     onReopenUpdatePopup: () -> Unit = {}
 ) {
-    var chosenRole by remember { mutableStateOf<AppRole?>(null) }
+    val context = LocalContext.current
+    var showPairingQrScanner by remember { mutableStateOf(false) }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showPairingQrScanner = true
+        }
+    }
 
-    // Panel IFP pairing state
     var className by remember(uiState.config.roomName, uiState.config.classRooms.size) {
         mutableStateOf(
             uiState.config.roomName.ifBlank {
@@ -111,23 +116,8 @@ fun SetupWizardScreen(
     }
     var showApiToken by remember { mutableStateOf(false) }
     var adminPin by remember { mutableStateOf("") }
+    var showSetupAdminPin by remember { mutableStateOf(false) }
     var ifpValidationError by remember { mutableStateOf<String?>(null) }
-
-    // Teacher login state (Username + Password/Token + Remember Me)
-    var teacherUsername by remember(uiState.config.rememberedTeacherUsername) {
-        mutableStateOf(uiState.config.rememberedTeacherUsername)
-    }
-    var teacherPassword by remember { mutableStateOf("") }
-    var rememberMe by remember(uiState.config.rememberTeacherLogin) {
-        mutableStateOf(uiState.config.rememberTeacherLogin)
-    }
-    var showPassword by remember { mutableStateOf(false) }
-
-    BackHandler(enabled = chosenRole != null) {
-        chosenRole = null
-        ifpValidationError = null
-        onClearTeacherLoginError()
-    }
 
     val availableClasses: List<ClassRoomEntry> = remember(uiState.pairingClasses, uiState.config.classRooms) {
         if (uiState.pairingClasses.isNotEmpty()) uiState.pairingClasses else uiState.config.classRooms
@@ -135,344 +125,119 @@ fun SetupWizardScreen(
     val hasDemoAccounts = remember(uiState.config.teachers) {
         uiState.config.teachers.any { it.username.equals("busiti", ignoreCase = true) }
     }
+    val serverHostUrl = uiState.config.casaOsUrl.ifBlank { "https://ifp.adminbkc.web.id" }
 
     GlassBackdrop {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isWideLandscape = maxWidth >= 720.dp && maxWidth > maxHeight
+            val isWideLandscape = maxWidth >= 780.dp && maxWidth > maxHeight
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = if (isWideLandscape) 56.dp else 68.dp),
+                    .padding(horizontal = 24.dp, vertical = if (isWideLandscape) 56.dp else 72.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                when (chosenRole) {
-                    null -> {
-                        // STEP 1: Fluid Glassmorphism Role Entry Screen (Responsive for IFP & Phone)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = if (isWideLandscape) 780.dp else 440.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                val brandHeader: @Composable (Alignment.Horizontal) -> Unit = { align ->
+                    Column(
+                        horizontalAlignment = align,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.logo_smk_bkc_ciawi),
+                            contentDescription = stringResource(R.string.cd_school_logo),
+                            modifier = Modifier.size(if (isWideLandscape) 88.dp else 76.dp)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.logo_smk_bkc_ciawi),
-                                contentDescription = stringResource(R.string.cd_school_logo),
-                                modifier = Modifier.size(if (isWideLandscape) 88.dp else 96.dp)
-                            )
-
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tv,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Text(
-                                    text = stringResource(R.string.app_name),
-                                    style = MaterialTheme.typography.headlineLarge,
+                                    text = "Khusus Panel IFP Kelas",
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    textAlign = TextAlign.Center
-                                )
-                                Text(
-                                    text = stringResource(R.string.school_full_name),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Pilih mode perangkat untuk melanjutkan",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            if (isWideLandscape) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                ) {
-                                    GlassRoleCard(
-                                        title = "Panel IFP",
-                                        subtitle = "Layar kelas untuk mengunci & membuka akses papan interaktif",
-                                        icon = Icons.Rounded.Tv,
-                                        onClick = { chosenRole = AppRole.IFP },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("setup_role_ifp")
-                                    )
-                                    GlassRoleCard(
-                                        title = "Guru",
-                                        subtitle = "Masuk dengan akun guru untuk scan QR, token & kontrol kelas",
-                                        icon = Icons.Rounded.PhoneAndroid,
-                                        onClick = {
-                                            onClearTeacherLoginError()
-                                            chosenRole = AppRole.TEACHER
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("setup_role_teacher")
-                                    )
-                                }
-                            } else {
-                                GlassRoleCard(
-                                    title = "Panel IFP",
-                                    subtitle = "Layar kelas untuk mengunci & membuka akses papan interaktif",
-                                    icon = Icons.Rounded.Tv,
-                                    onClick = { chosenRole = AppRole.IFP },
-                                    modifier = Modifier.testTag("setup_role_ifp")
-                                )
-
-                                GlassRoleCard(
-                                    title = "Guru",
-                                    subtitle = "Masuk dengan akun guru untuk scan QR, token & kontrol kelas",
-                                    icon = Icons.Rounded.PhoneAndroid,
-                                    onClick = {
-                                        onClearTeacherLoginError()
-                                        chosenRole = AppRole.TEACHER
-                                    },
-                                    modifier = Modifier.testTag("setup_role_teacher")
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                             }
                         }
-                    }
-
-                AppRole.TEACHER -> {
-                    // STEP 2A: Modern Glassmorphism Teacher Login (Username + Password/Token Guru)
-                    GlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 450.dp),
-                        cornerRadius = 28.dp,
-                        highlightAccent = MaterialTheme.colorScheme.primary
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = if (isWideLandscape) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            textAlign = if (align == Alignment.CenterHorizontally) TextAlign.Center else TextAlign.Start
+                        )
+                        Text(
+                            text = stringResource(R.string.school_full_name),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                            textAlign = if (align == Alignment.CenterHorizontally) TextAlign.Center else TextAlign.Start
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f)
                         ) {
                             Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                IconButton(
-                                    onClick = {
-                                        chosenRole = null
-                                        onClearTeacherLoginError()
-                                    },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("setup_back_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                        contentDescription = "Kembali"
-                                    )
-                                }
-                                Column {
-                                    Text(
-                                        text = "Masuk Akun Guru",
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Gunakan username & password/token guru Anda",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = teacherUsername,
-                                onValueChange = {
-                                    teacherUsername = it.take(40)
-                                    onClearTeacherLoginError()
-                                },
-                                label = { Text("Username / Nama Guru") },
-                                placeholder = { Text("Contoh: busiti") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Person, contentDescription = null)
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("teacher_login_username_input")
-                            )
-
-                            OutlinedTextField(
-                                value = teacherPassword,
-                                onValueChange = {
-                                    teacherPassword = it.take(24)
-                                    onClearTeacherLoginError()
-                                },
-                                label = { Text("Password / Token Guru") },
-                                placeholder = { Text("6 digit token dari Admin") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Key, contentDescription = null)
-                                },
-                                trailingIcon = {
-                                    IconButton(onClick = { showPassword = !showPassword }) {
-                                        Icon(
-                                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showPassword) "Sembunyikan" else "Tampilkan"
-                                        )
-                                    }
-                                },
-                                singleLine = true,
-                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                isError = uiState.teacherLoginError != null,
-                                supportingText = uiState.teacherLoginError?.let { err ->
-                                    { Text(err, color = MaterialTheme.colorScheme.error) }
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("teacher_login_password_input")
-                            )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .minimumInteractiveComponentSize()
-                                    .clickable { rememberMe = !rememberMe }
-                                    .testTag("teacher_remember_me_row"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Checkbox(
-                                    checked = rememberMe,
-                                    onCheckedChange = { rememberMe = it },
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = MaterialTheme.colorScheme.primary
-                                    ),
-                                    modifier = Modifier.testTag("teacher_remember_me_checkbox")
+                                Icon(
+                                    imageVector = Icons.Rounded.Language,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Column {
-                                    Text(
-                                        text = "Ingat saya",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Tetap masuk otomatis saat aplikasi dibuka lagi",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            Button(
-                                onClick = {
-                                    onTeacherLogin(teacherUsername, teacherPassword, rememberMe)
-                                },
-                                enabled = !uiState.isLoggingInTeacher,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(54.dp)
-                                    .testTag("teacher_login_submit_button")
-                            ) {
-                                if (uiState.isLoggingInTeacher) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                } else {
-                                    Text(
-                                        text = "Masuk sebagai Guru",
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
-                                }
-                            }
-
-                            if (hasDemoAccounts) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Akun Uji Coba",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.secondary
-                                        )
-                                        Text(
-                                            text = "busiti / 123456 · pakbudi / 654321",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            teacherUsername = "busiti"
-                                            teacherPassword = "123456"
-                                            onClearTeacherLoginError()
-                                        },
-                                        modifier = Modifier.testTag("teacher_fill_demo_button")
-                                    ) {
-                                        Text("Isi Demo")
-                                    }
-                                }
+                                Text(
+                                    text = "APK ini khusus dipasang di Panel IFP kelas. Untuk guru, cukup buka Web Portal Guru ($serverHostUrl/guru) atau Bot Telegram di HP tanpa install APK.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
 
-                AppRole.IFP -> {
-                    // STEP 2B: Modern Glassmorphism IFP Pairing Card (Class Dropdown + Admin PIN)
+                val pairingFormCard: @Composable (Modifier) -> Unit = { cardModifier ->
                     GlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 460.dp),
-                        cornerRadius = 28.dp
+                        modifier = cardModifier,
+                        cornerRadius = 28.dp,
+                        highlightAccent = MaterialTheme.colorScheme.primary
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        chosenRole = null
-                                        ifpValidationError = null
-                                    },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("setup_back_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                        contentDescription = "Kembali"
-                                    )
-                                }
-                                Column {
-                                    Text(
-                                        text = "Sandingkan Panel IFP",
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Cukup 1x atur · pilih kelas untuk layar ini",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Sandingkan Panel IFP",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Atur 1x saja · Scan QR atau ketik Kode Pairing 6 digit dari Web Admin",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
 
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val looksLikePairingDigits = apiTokenInput.isNotEmpty() && apiTokenInput.length <= 6 && apiTokenInput.all { it.isDigit() }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val looksLikePairingDigits = apiTokenInput.isNotEmpty() &&
+                                    apiTokenInput.length <= 6 &&
+                                    apiTokenInput.all { it.isDigit() }
                                 OutlinedTextField(
                                     value = apiTokenInput,
                                     onValueChange = {
@@ -480,7 +245,7 @@ fun SetupWizardScreen(
                                         ifpValidationError = null
                                     },
                                     label = { Text("Kode Pairing 6 Digit (atau API Token)") },
-                                    placeholder = { Text("Ketik 6 angka dari Web Admin / Bot Telegram /pair") },
+                                    placeholder = { Text("Ketik 6 angka dari Web Admin / Telegram /pair") },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Rounded.Key,
@@ -500,10 +265,14 @@ fun SetupWizardScreen(
                                             )
                                         }
                                     },
-                                    visualTransformation = if (showApiToken || looksLikePairingDigits) VisualTransformation.None else PasswordVisualTransformation(),
+                                    visualTransformation = if (showApiToken || looksLikePairingDigits) {
+                                        VisualTransformation.None
+                                    } else {
+                                        PasswordVisualTransformation()
+                                    },
                                     singleLine = true,
                                     supportingText = {
-                                        Text("Cukup ketik 6 angka dari Dashboard Web Admin atau /pair di Telegram (berlaku 10 mnt), atau tempel API Token. Otomatis sinkron ke ${uiState.config.casaOsUrl.ifBlank { "https://ifp.adminbkc.web.id" }}.")
+                                        Text("Otomatis sinkron guru & kelas ke $serverHostUrl.")
                                     },
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier
@@ -512,9 +281,34 @@ fun SetupWizardScreen(
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    TextButton(
+                                        onClick = {
+                                            val granted = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.CAMERA
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (granted) {
+                                                showPairingQrScanner = true
+                                            } else {
+                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                            }
+                                        },
+                                        enabled = !uiState.isFetchingPairingClasses,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("setup_scan_qr_pairing_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.QrCodeScanner,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.size(6.dp))
+                                        Text("Scan QR Web")
+                                    }
                                     TextButton(
                                         onClick = {
                                             onFetchPairingClasses(
@@ -540,7 +334,7 @@ fun SetupWizardScreen(
                                             )
                                         }
                                         Spacer(modifier = Modifier.size(6.dp))
-                                        Text("Muat Daftar Kelas dari Server")
+                                        Text("Hubungkan & Muat Kelas")
                                     }
                                 }
                             }
@@ -555,7 +349,7 @@ fun SetupWizardScreen(
                                         value = className.ifBlank { "Pilih Kelas..." },
                                         onValueChange = {},
                                         readOnly = true,
-                                        label = { Text("Pilih Kelas") },
+                                        label = { Text("Pilih Kelas Panel Ini") },
                                         trailingIcon = {
                                             ExposedDropdownMenuDefaults.TrailingIcon(expanded = classDropdownExpanded)
                                         },
@@ -627,7 +421,6 @@ fun SetupWizardScreen(
                             val statusOrErrorText = ifpValidationError ?: uiState.pairingStatusMessage
                             val isStatusSuccess = ifpValidationError == null &&
                                 uiState.pairingStatusMessage?.startsWith("Terhubung!") == true
-                            var showSetupAdminPin by remember { mutableStateOf(false) }
                             OutlinedTextField(
                                 value = adminPin,
                                 onValueChange = { next ->
@@ -719,12 +512,36 @@ fun SetupWizardScreen(
                             }
                         }
                     }
+                }
+
+                if (isWideLandscape) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 980.dp),
+                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(0.9f)) {
+                            brandHeader(Alignment.Start)
+                        }
+                        pairingFormCard(Modifier.weight(1.1f))
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 460.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        brandHeader(Alignment.CenterHorizontally)
+                        pairingFormCard(Modifier.fillMaxWidth())
                     }
                 }
             }
         }
 
-        // Top-right frosted Admin button placed AFTER scrollable Column so it stays on top & always receives taps
         GlassPill(
             onClick = onOpenAdmin,
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
@@ -752,7 +569,6 @@ fun SetupWizardScreen(
             }
         }
 
-        // Unobtrusive bottom overlay: Internet status (left) + Identical Version Code (bottom-right)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -770,58 +586,16 @@ fun SetupWizardScreen(
                 onClickUpdate = onReopenUpdatePopup
             )
         }
-    }
-}
 
-@Composable
-private fun GlassRoleCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    GlassCard(
-        modifier = modifier.fillMaxWidth(),
-        cornerRadius = 24.dp,
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-        onClick = onClick
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                modifier = Modifier.size(50.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(25.dp)
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+        if (showPairingQrScanner) {
+            QrScannerOverlay(
+                title = "Scan QR Pairing Web Admin",
+                hint = "Arahkan kamera ke QR Kode Pairing di Dashboard Web Admin CasaOS",
+                onQrScanned = { raw ->
+                    showPairingQrScanner = false
+                    onRedeemQrPairing(raw, className)
+                },
+                onClose = { showPairingQrScanner = false }
             )
         }
     }

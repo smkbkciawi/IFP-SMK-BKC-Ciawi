@@ -22,7 +22,9 @@ import com.example.data.DEFAULT_LAN_FALLBACK_URL
 import com.example.data.DEFAULT_SCHOOL_SERVER_URL
 import com.example.data.DeviceStatusDto
 import com.example.data.FullSyncRequest
+import com.example.data.PairingRedeemResponse
 import com.example.data.SupportMessageDto
+import com.example.data.SyncDiagnosticReport
 import com.example.data.TeacherEntry
 import com.example.data.UnlockSource
 import com.example.data.XlsxSpreadsheetParser
@@ -107,6 +109,9 @@ data class IfpGuardUiState(
     val isTestingConnection: Boolean = false,
     val isSyncingWithServer: Boolean = false,
     val syncErrorMessage: String? = null,
+    val lastSyncedAtMillis: Long = 0L,
+    val isRunningSyncDiagnostics: Boolean = false,
+    val syncDiagnosticReport: SyncDiagnosticReport? = null,
     val lastIssuedTeacherToken: IssuedTeacherToken? = null,
     val importedTeacherSummary: String? = null,
     // OTA Self-Update state (silent Device Owner for IFP, 1-tap Update prompt for Teacher APK)
@@ -515,6 +520,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         isSyncingWithServer = false,
                         connectionState = ConnectionState.ONLINE,
                         syncErrorMessage = null,
+                        lastSyncedAtMillis = System.currentTimeMillis(),
                         remoteDevices = data.devices,
                         statusBanner = if (silent) it.statusBanner else {
                             if (forceMergeLocalToServer) {
@@ -528,11 +534,11 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 return true
             }
             is ApiResult.HttpError -> {
-                if (res.code == 404) {
+                if (res.code == 404 || res.code == 405 || res.code >= 500) {
                     return legacyFullSyncFallback(cfg, cleanToken, nonDummyTeachers, forceMergeLocalToServer, silent)
                 }
                 val errText = if (res.code == 401 || res.code == 403) {
-                    "API Token Sekolah ditolak server (HTTP ${res.code}) · Periksa token di tab Server & Sistem"
+                    "API Token Sekolah ditolak server (HTTP ${res.code}) · Scan QR Web atau ketik Kode Pairing 6 digit"
                 } else {
                     "Gagal sinkron dengan Web CasaOS (HTTP ${res.code})"
                 }
@@ -547,7 +553,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 return false
             }
             is ApiResult.NetworkError -> {
-                val errText = "Server CasaOS tidak terjangkau · Cek Wi-Fi sekolah / internet"
+                val errText = res.message.ifBlank { "Server CasaOS tidak terjangkau · Cek Wi-Fi sekolah / internet" }
                 _uiState.update {
                     it.copy(
                         isSyncingWithServer = false,
@@ -641,6 +647,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 isSyncingWithServer = false,
                 connectionState = ConnectionState.ONLINE,
                 syncErrorMessage = null,
+                lastSyncedAtMillis = System.currentTimeMillis(),
                 remoteDevices = finalDevices,
                 statusBanner = if (silent) it.statusBanner else "Tersinkron ke Web CasaOS (${finalClasses.size} kelas · ${finalTeachers.size} guru)"
             )
@@ -772,7 +779,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     // Always reload fresh config from DataStore (never pass stale snapshot from before fetchDeviceStatus)
                     // and flush immediately if any locally created teachers are awaiting upload.
                     val latestCfg = repository.getCurrentConfig()
-                    if (syncRoster || latestCfg.pendingTeacherIds.isNotEmpty()) {
+                    if (syncRoster || latestCfg.pendingTeacherIds.isNotEmpty() || latestCfg.teachers.isEmpty()) {
                         syncAllWithServerInternal(latestCfg, forceMergeLocalToServer = false, silent = true)
                     }
                 }
@@ -827,6 +834,132 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         return clean.length == 6 && clean.all { it.isDigit() }
     }
 
+    private suspend fun applySuccessfulPairingRedeem(
+        cleanUrl: String,
+        data: PairingRedeemResponse
+    ) {
+        repository.saveServerConnectionAndSnapshot(
+            casaOsUrl = cleanUrl,
+            casaOsApiToken = data.apiToken,
+            totpSecret = data.totpSecret.takeIf { TotpEngine.isValidSecret(it) },
+            totpPeriodSeconds = data.totpPeriodSeconds.takeIf { it in 60..3600 },
+            botUsername = data.botUsername.takeIf { it.isNotBlank() },
+            announcement = data.announcement.takeIf { it.isNotBlank() },
+            classes = data.classes,
+            teachers = data.teachers
+        )
+        repository.setAdminTodoDone("todo_deploy_casaos", true)
+        if (data.botUsername.isNotBlank()) {
+            repository.setAdminTodoDone("todo_telegram_bot", true)
+        }
+        _uiState.update {
+            it.copy(
+                connectionState = ConnectionState.ONLINE,
+                syncErrorMessage = null,
+                lastSyncedAtMillis = System.currentTimeMillis(),
+                pairingClasses = data.classes
+            )
+        }
+    }
+
+    /**
+     * Parses QR pairing payload emitted by Web Admin CasaOS (`IFPPAIR|<url>|<6digit>`)
+     * or a plain 6-digit pairing code, redeems the permanent API token, and immediately
+     * syncs all teachers, classes, TOTP secret, and devices into DataStore.
+     */
+    fun redeemQrPairingPayload(rawQr: String, fallbackClassName: String = "") {
+        val trimmed = rawQr.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            val existingCfg = repository.getCurrentConfig()
+            var targetUrl = existingCfg.casaOsUrl.ifBlank { DEFAULT_SCHOOL_SERVER_URL }
+            var pairingCode = ""
+            when {
+                trimmed.startsWith("IFPPAIR|", ignoreCase = true) || trimmed.startsWith("IFP-PAIR|", ignoreCase = true) -> {
+                    val parts = trimmed.split("|")
+                    val candidateUrl = parts.getOrNull(1)?.trim().orEmpty()
+                    if (candidateUrl.isNotBlank() && apiClient.isValidServerUrl(candidateUrl)) {
+                        targetUrl = candidateUrl.trimEnd('/')
+                    }
+                    pairingCode = parts.getOrNull(2)?.filter { it.isDigit() }?.take(6).orEmpty()
+                }
+                isSixDigitPairingCode(trimmed) -> {
+                    pairingCode = trimmed
+                }
+                else -> {
+                    val match = Regex("pair=([0-9]{6})").find(trimmed)
+                    if (match != null) {
+                        pairingCode = match.groupValues[1]
+                    }
+                }
+            }
+            if (pairingCode.length != 6) {
+                val msg = "QR tidak dikenali sebagai QR Pairing Web Admin · Buat kode di Dashboard Web Admin lalu scan ulang."
+                _uiState.update {
+                    it.copy(
+                        pairingStatusMessage = msg,
+                        connectionTestMessage = msg,
+                        statusBanner = msg
+                    )
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    isFetchingPairingClasses = true,
+                    isTestingConnection = true,
+                    pairingStatusMessage = "Menghubungkan ke $targetUrl...",
+                    connectionTestMessage = "Menghubungkan ke $targetUrl..."
+                )
+            }
+            when (
+                val redeem = callAdminApiWithLanFallback(existingCfg.copy(casaOsUrl = targetUrl)) { url ->
+                    apiClient.redeemPairingCode(url, pairingCode, fallbackClassName.ifBlank { existingCfg.roomName })
+                }
+            ) {
+                is ApiResult.Success -> {
+                    applySuccessfulPairingRedeem(targetUrl, redeem.data)
+                    val freshCfg = repository.getCurrentConfig()
+                    syncAllWithServerInternal(freshCfg, forceMergeLocalToServer = false, silent = true)
+                    val okMsg = "Terhubung via QR! ${redeem.data.teachers.size} guru & ${redeem.data.classes.size} kelas langsung sinkron dari Web CasaOS."
+                    _uiState.update {
+                        it.copy(
+                            isFetchingPairingClasses = false,
+                            isTestingConnection = false,
+                            pairingStatusMessage = okMsg,
+                            connectionTestMessage = okMsg,
+                            statusBanner = okMsg
+                        )
+                    }
+                }
+                is ApiResult.HttpError -> {
+                    val errMsg = "QR / Kode Pairing 6 digit sudah kedaluwarsa (HTTP ${redeem.code}) · Tekan Buat Kode Baru di Web Admin lalu scan ulang."
+                    _uiState.update {
+                        it.copy(
+                            isFetchingPairingClasses = false,
+                            isTestingConnection = false,
+                            pairingStatusMessage = errMsg,
+                            connectionTestMessage = errMsg,
+                            statusBanner = errMsg
+                        )
+                    }
+                }
+                is ApiResult.NetworkError -> {
+                    val errMsg = "Gagal menghubungi server $targetUrl: ${redeem.message}"
+                    _uiState.update {
+                        it.copy(
+                            isFetchingPairingClasses = false,
+                            isTestingConnection = false,
+                            pairingStatusMessage = errMsg,
+                            connectionTestMessage = errMsg,
+                            statusBanner = errMsg
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun fetchClassesForPairing(url: String, apiToken: String) {
         viewModelScope.launch {
             val cleanUrl = url.trim().trimEnd('/').ifBlank { DEFAULT_SCHOOL_SERVER_URL }
@@ -844,11 +977,14 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     }
                 ) {
                     is ApiResult.Success -> {
+                        // Immediately persist permanent API Token, TOTP, classes & ALL teachers from server!
+                        applySuccessfulPairingRedeem(cleanUrl, redeem.data)
                         val list = redeem.data.classes
+                        val tCount = redeem.data.teachers.size
                         val msg = if (list.isNotEmpty()) {
-                            "Kode Pairing valid! ${list.size} kelas berhasil dimuat dari CasaOS"
+                            "Terhubung! ${list.size} kelas & $tCount guru otomatis tersinkron dari CasaOS"
                         } else {
-                            "Kode Pairing valid! Terhubung ke CasaOS · Ketik nama kelas baru"
+                            "Terhubung! $tCount guru tersinkron dari CasaOS · Ketik nama kelas baru"
                         }
                         _uiState.update {
                             it.copy(
@@ -870,7 +1006,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         _uiState.update {
                             it.copy(
                                 isFetchingPairingClasses = false,
-                                pairingStatusMessage = "Server CasaOS belum terjangkau · Tetap bisa lanjut mode lokal"
+                                pairingStatusMessage = "Server CasaOS belum terjangkau (${redeem.message}) · Tetap bisa lanjut mode lokal"
                             )
                         }
                     }
@@ -883,11 +1019,20 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 }
             ) {
                 is ApiResult.Success -> {
+                    if (trimmedInput.isNotBlank()) {
+                        repository.saveServerConnectionAndSnapshot(
+                            casaOsUrl = cleanUrl,
+                            casaOsApiToken = trimmedInput,
+                            classes = res.data.classes
+                        )
+                        syncAllWithServerInternal(repository.getCurrentConfig(), forceMergeLocalToServer = false, silent = true)
+                    }
                     val list = res.data.classes
+                    val tCount = repository.getCurrentConfig().teachers.size
                     val msg = if (list.isNotEmpty()) {
-                        "Terhubung! ${list.size} kelas berhasil dimuat dari CasaOS"
+                        "Terhubung! ${list.size} kelas & $tCount guru berhasil dimuat dari CasaOS"
                     } else {
-                        "Terhubung ke CasaOS · Ketik nama kelas baru"
+                        "Terhubung ke CasaOS ($tCount guru) · Ketik nama kelas baru"
                     }
                     _uiState.update {
                         it.copy(
@@ -909,7 +1054,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     _uiState.update {
                         it.copy(
                             isFetchingPairingClasses = false,
-                            pairingStatusMessage = "Server CasaOS belum terjangkau · Tetap bisa lanjut mode lokal"
+                            pairingStatusMessage = "Server CasaOS belum terjangkau (${res.message}) · Tetap bisa lanjut mode lokal"
                         )
                     }
                 }
@@ -971,13 +1116,38 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                             pairedOnline = true
                         }
                         redeemRes is ApiResult.HttpError -> {
-                            _uiState.update {
-                                it.copy(
-                                    isPairingSubmitting = false,
-                                    pairingStatusMessage = "Kode Pairing 6 digit tidak valid atau sudah kedaluwarsa · Buat kode baru di Web Admin atau /pair di Telegram"
-                                )
+                            if (existingCfg.casaOsApiToken.isNotBlank() && !isSixDigitPairingCode(existingCfg.casaOsApiToken)) {
+                                val savedPairRes = callAdminApiWithLanFallback(existingCfg.copy(casaOsUrl = cleanUrl)) { url ->
+                                    apiClient.pairDevice(url, existingCfg.casaOsApiToken, cleanClass)
+                                }
+                                if (savedPairRes is ApiResult.Success && savedPairRes.data.paired) {
+                                    val p = savedPairRes.data
+                                    cleanToken = existingCfg.casaOsApiToken
+                                    if (TotpEngine.isValidSecret(p.totpSecret)) resolvedSecret = p.totpSecret
+                                    if (p.totpPeriodSeconds >= 60) resolvedPeriod = p.totpPeriodSeconds
+                                    if (p.botUsername.isNotBlank()) resolvedBot = p.botUsername
+                                    if (p.roomName.isNotBlank()) resolvedRoom = p.roomName
+                                    if (p.classes.isNotEmpty()) syncedClasses = p.classes
+                                    if (p.teachers.isNotEmpty()) syncedTeachers = p.teachers
+                                    pairedOnline = true
+                                } else {
+                                    _uiState.update {
+                                        it.copy(
+                                            isPairingSubmitting = false,
+                                            pairingStatusMessage = "Kode Pairing 6 digit tidak valid atau sudah kedaluwarsa · Buat kode baru di Web Admin atau /pair di Telegram"
+                                        )
+                                    }
+                                    return@launch
+                                }
+                            } else {
+                                _uiState.update {
+                                    it.copy(
+                                        isPairingSubmitting = false,
+                                        pairingStatusMessage = "Kode Pairing 6 digit tidak valid atau sudah kedaluwarsa · Buat kode baru di Web Admin atau /pair di Telegram"
+                                    )
+                                }
+                                return@launch
                             }
-                            return@launch
                         }
                     }
                 } else {
@@ -1778,20 +1948,69 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
     fun refreshTeacherServerState() {
         viewModelScope.launch {
             val cfg = repository.getCurrentConfig()
-            when (val res = callTeacherApiWithLanFallback(cfg) { url, token ->
-                apiClient.fetchDevices(url, token)
-            }) {
+            val syncRes = callTeacherApiWithLanFallback(cfg) { url, token ->
+                apiClient.fetchTeacherSync(url, token)
+            }
+            when (syncRes) {
                 is ApiResult.Success -> {
+                    val data = syncRes.data
+                    val teacherListUpdate = data.teacher?.let { activeTeacher ->
+                        val existing = cfg.teachers.toMutableList()
+                        val idx = existing.indexOfFirst {
+                            it.id == activeTeacher.id ||
+                                (activeTeacher.username.isNotBlank() && it.username.equals(activeTeacher.username, ignoreCase = true))
+                        }
+                        if (idx >= 0) existing[idx] = activeTeacher else existing.add(0, activeTeacher)
+                        existing
+                    }
+                    repository.applyServerSyncSnapshot(
+                        totpSecret = data.totpSecret.takeIf { TotpEngine.isValidSecret(it) },
+                        totpPeriodSeconds = data.totpPeriodSeconds.takeIf { it in 60..3600 },
+                        botUsername = data.botUsername.takeIf { it.isNotBlank() },
+                        announcement = data.announcement.takeIf { it.isNotBlank() },
+                        classes = data.classes.takeIf { it.isNotEmpty() },
+                        teachers = teacherListUpdate
+                    )
                     _uiState.update {
                         it.copy(
                             connectionState = ConnectionState.ONLINE,
-                            remoteDevices = res.data.devices
+                            lastSyncedAtMillis = System.currentTimeMillis(),
+                            remoteDevices = data.devices
                         )
                     }
                     refreshSupportMessagesInternal(cfg)
                     checkServerHealthForAppUpdate(cfg)
                 }
-                is ApiResult.HttpError, is ApiResult.NetworkError -> {
+                is ApiResult.HttpError -> {
+                    if (syncRes.code == 404) {
+                        // Backward-compatible fallback for older CasaOS servers without /api/teacher/sync
+                        when (val res = callTeacherApiWithLanFallback(cfg) { url, token ->
+                            apiClient.fetchDevices(url, token)
+                        }) {
+                            is ApiResult.Success -> {
+                                val clsRes = callTeacherApiWithLanFallback(cfg) { url, token ->
+                                    apiClient.fetchClasses(url, token)
+                                }
+                                if (clsRes is ApiResult.Success && clsRes.data.classes.isNotEmpty()) {
+                                    repository.replaceClassRoomsCache(clsRes.data.classes)
+                                }
+                                _uiState.update {
+                                    it.copy(
+                                        connectionState = ConnectionState.ONLINE,
+                                        lastSyncedAtMillis = System.currentTimeMillis(),
+                                        remoteDevices = res.data.devices
+                                    )
+                                }
+                                refreshSupportMessagesInternal(cfg)
+                                checkServerHealthForAppUpdate(cfg)
+                            }
+                            else -> _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE) }
+                        }
+                    } else {
+                        _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE) }
+                    }
+                }
+                is ApiResult.NetworkError -> {
                     _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE) }
                 }
             }
@@ -2505,30 +2724,29 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
 
     fun testCasaOsConnection(url: String, apiToken: String) {
         viewModelScope.launch {
-            if (!apiClient.isValidServerUrl(url)) {
+            val cleanUrl = url.trim().trimEnd('/')
+            if (!apiClient.isValidServerUrl(cleanUrl)) {
                 _uiState.update {
                     it.copy(connectionTestMessage = "URL harus diawali http:// atau https://")
                 }
                 return@launch
             }
             _uiState.update { it.copy(isTestingConnection = true, connectionTestMessage = null) }
-            val probeCfg = repository.getCurrentConfig().copy(casaOsUrl = url.trim().trimEnd('/'))
+            val probeCfg = repository.getCurrentConfig().copy(casaOsUrl = cleanUrl)
             val trimmedInput = apiToken.trim()
             if (isSixDigitPairingCode(trimmedInput)) {
                 val redeem = callAdminApiWithLanFallback(probeCfg) { target ->
-                    apiClient.redeemPairingCode(target, trimmedInput, "")
+                    apiClient.redeemPairingCode(target, trimmedInput, probeCfg.roomName)
                 }
                 val msg = when (redeem) {
                     is ApiResult.Success -> {
-                        repository.setAdminTodoDone("todo_deploy_casaos", true)
-                        if (redeem.data.botUsername.isNotBlank()) {
-                            repository.setAdminTodoDone("todo_telegram_bot", true)
-                        }
+                        applySuccessfulPairingRedeem(cleanUrl, redeem.data)
+                        syncAllWithServerInternal(repository.getCurrentConfig(), forceMergeLocalToServer = false, silent = true)
                         val botNote = redeem.data.botUsername.takeIf { it.isNotBlank() }?.let { " · Bot @$it" }.orEmpty()
-                        "Kode Pairing 6 digit valid$botNote! Tekan Simpan Pengaturan untuk menyimpan token permanen & sinkron penuh."
+                        "Terhubung & Tersimpan! ${redeem.data.teachers.size} guru & ${redeem.data.classes.size} kelas langsung sinkron$botNote."
                     }
                     is ApiResult.HttpError -> "Kode Pairing 6 digit salah atau sudah kedaluwarsa · Buat kode baru di Web Admin atau /pair di Telegram"
-                    is ApiResult.NetworkError -> "Tidak bisa terhubung · Pastikan server menyala & jaringan aktif"
+                    is ApiResult.NetworkError -> "Tidak bisa terhubung (${redeem.message})"
                 }
                 _uiState.update {
                     it.copy(
@@ -2545,23 +2763,143 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     val authCheck = callAdminApiWithLanFallback(probeCfg) { target -> apiClient.fetchTeachers(target, trimmedInput) }
                     when (authCheck) {
                         is ApiResult.Success -> {
+                            if (trimmedInput.isNotBlank()) {
+                                repository.saveServerConnectionAndSnapshot(
+                                    casaOsUrl = cleanUrl,
+                                    casaOsApiToken = trimmedInput,
+                                    botUsername = health.data.botUsername,
+                                    announcement = health.data.announcement,
+                                    teachers = authCheck.data.teachers
+                                )
+                                syncAllWithServerInternal(repository.getCurrentConfig(), forceMergeLocalToServer = false, silent = true)
+                            }
                             repository.setAdminTodoDone("todo_deploy_casaos", true)
                             if (!health.data.botUsername.isNullOrBlank()) {
                                 repository.setAdminTodoDone("todo_telegram_bot", true)
                             }
-                            "Terhubung ke ${health.data.server ?: "CasaOS"} · Token Admin valid$botNote! Tekan Simpan Pengaturan untuk sinkron penuh."
+                            "Terhubung & Tersimpan! ${authCheck.data.teachers.size} guru ditarik dari ${health.data.server ?: "CasaOS"}$botNote."
                         }
-                        is ApiResult.HttpError -> "Server aktif, tetapi API Token Admin salah (HTTP ${authCheck.code})"
-                        is ApiResult.NetworkError -> "Terhubung ke ${health.data.server ?: "CasaOS"}$botNote!"
+                        is ApiResult.HttpError -> "Server aktif, tetapi API Token Admin salah (HTTP ${authCheck.code}) · Gunakan Scan QR atau Kode Pairing 6 digit dari Web Admin"
+                        is ApiResult.NetworkError -> "Terhubung ke ${health.data.server ?: "CasaOS"}$botNote (${authCheck.message})"
                     }
                 }
                 is ApiResult.HttpError -> "Ditolak server (HTTP ${health.code}) · Cek API Token"
-                is ApiResult.NetworkError -> "Tidak bisa terhubung · Pastikan server menyala & jaringan aktif"
+                is ApiResult.NetworkError -> "Tidak bisa terhubung (${health.message})"
             }
             _uiState.update {
                 it.copy(
                     isTestingConnection = false,
                     connectionTestMessage = msg
+                )
+            }
+        }
+    }
+
+    fun runSyncDiagnostics() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningSyncDiagnostics = true) }
+            val cfg = repository.getCurrentConfig()
+            val internetOk = checkInternetConnectedNow()
+            val internetDetail = if (internetOk) {
+                "Tersambung ke jaringan internet / Wi-Fi"
+            } else {
+                "Tidak ada koneksi internet aktif di perangkat ini"
+            }
+
+            val candidates = teacherServerCandidates(cfg)
+            var resolvedUrl = ""
+            var healthResp: com.example.data.HealthResponse? = null
+            var latencyMs = 0L
+            var lastServerErr = ""
+            for (url in candidates) {
+                val t0 = System.currentTimeMillis()
+                when (val h = apiClient.pingHealth(url, "")) {
+                    is ApiResult.Success -> {
+                        latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                        resolvedUrl = url
+                        healthResp = h.data
+                        break
+                    }
+                    is ApiResult.HttpError -> lastServerErr = "$url -> HTTP ${h.code}"
+                    is ApiResult.NetworkError -> lastServerErr = "$url -> ${h.message}"
+                }
+            }
+
+            val serverReachable = healthResp != null
+            val serverVerLabel = healthResp?.serverVersion?.takeIf { it.isNotBlank() }?.let { " · v$it" } ?: " · versi lama (disarankan update install-ifp.sh)"
+            val serverDetail = if (serverReachable) {
+                "Aktif di $resolvedUrl (${latencyMs} ms$serverVerLabel)"
+            } else {
+                "Tidak terjangkau ($lastServerErr)"
+            }
+
+            val token = cfg.casaOsApiToken.trim()
+            var authOk = false
+            var authDetail = ""
+            var serverTeacherCount: Int? = null
+            var serverClassCount: Int? = null
+
+            when {
+                !serverReachable -> {
+                    authDetail = "Menunggu server CasaOS terjangkau terlebih dahulu"
+                }
+                token.isBlank() -> {
+                    authDetail = "API Token Sekolah di APK masih KOSONG · Scan QR Web Admin atau ketik Kode Pairing 6 digit"
+                }
+                else -> {
+                    when (val tRes = apiClient.fetchTeachers(resolvedUrl, token)) {
+                        is ApiResult.Success -> {
+                            authOk = true
+                            serverTeacherCount = tRes.data.teachers.size
+                            val cRes = apiClient.fetchClasses(resolvedUrl, token)
+                            if (cRes is ApiResult.Success) {
+                                serverClassCount = cRes.data.classes.size
+                            }
+                            authDetail = "Token Admin COCOK & diterima server"
+                        }
+                        is ApiResult.HttpError -> {
+                            authDetail = if (tRes.code == 401 || tRes.code == 403) {
+                                "API Token di APK TIDAK COCOK dengan CasaOS (HTTP ${tRes.code}) · Scan QR Pairing dari Web Admin untuk menyamakan otomatis"
+                            } else {
+                                "Server merespons error HTTP ${tRes.code} (${tRes.message})"
+                            }
+                        }
+                        is ApiResult.NetworkError -> {
+                            authDetail = "Gagal membaca daftar guru: ${tRes.message}"
+                        }
+                    }
+                }
+            }
+
+            val localTeacherCount = cfg.teachers.size
+            val localClassCount = cfg.classRooms.size
+            val advice = when {
+                !internetOk && !serverReachable -> "Periksa Wi-Fi / kabel LAN perangkat IFP atau HP ini."
+                !serverReachable -> "Pastikan container ifp-bkc di CasaOS menyala dan Cloudflare Tunnel ifp.adminbkc.web.id aktif."
+                token.isBlank() -> "APK belum dipasangkan ke Web Admin. Klik tombol Scan QR Pairing atau masukkan Kode 6 Digit dari Dashboard Web Admin."
+                !authOk -> "Token di APK berbeda dengan server CasaOS. Klik Scan QR Pairing di atas agar token otomatis tersamakan."
+                serverTeacherCount != null && serverTeacherCount != localTeacherCount -> "Server punya $serverTeacherCount guru, sedangkan APK punya $localTeacherCount guru. Tekan tombol Samakan Data Sekarang di bawah!"
+                else -> "APK dan Web CasaOS tersambung & sinkron dengan sehat ($localTeacherCount guru · $localClassCount kelas)."
+            }
+
+            _uiState.update {
+                it.copy(
+                    isRunningSyncDiagnostics = false,
+                    syncDiagnosticReport = SyncDiagnosticReport(
+                        checkedAtMillis = System.currentTimeMillis(),
+                        internetOk = internetOk,
+                        internetDetail = internetDetail,
+                        serverReachable = serverReachable,
+                        resolvedServerUrl = resolvedUrl,
+                        serverDetail = serverDetail,
+                        authOk = authOk,
+                        authDetail = authDetail,
+                        localTeacherCount = localTeacherCount,
+                        serverTeacherCount = serverTeacherCount,
+                        localClassCount = localClassCount,
+                        serverClassCount = serverClassCount,
+                        summaryAdvice = advice
+                    )
                 )
             }
         }

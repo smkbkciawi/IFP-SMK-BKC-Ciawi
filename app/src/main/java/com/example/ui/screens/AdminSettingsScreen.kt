@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -42,10 +44,13 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Troubleshoot
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WifiFind
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -75,6 +80,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +99,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.casaos.CasaOsTemplates
 import com.example.data.AppRole
@@ -111,6 +118,7 @@ import com.example.ui.admin.AdminLteSidebar
 import com.example.ui.admin.AdminLteSmallBox
 import com.example.ui.admin.AdminLteTopBar
 import com.example.ui.components.InternetServerStatusPill
+import com.example.ui.components.QrScannerOverlay
 import com.example.ui.components.TeacherRosterCard
 import com.example.ui.components.VersionTagBadge
 import com.example.ui.theme.AdminLteBorder
@@ -139,6 +147,9 @@ fun AdminSettingsScreen(
     onSelectActiveClassRoom: (ClassRoomEntry) -> Unit,
     onSyncClassesFromServer: () -> Unit,
     onSyncTwoWay: (forceMerge: Boolean) -> Unit,
+    onSilentRefreshFromServer: () -> Unit = {},
+    onRedeemQrPairing: (rawQr: String) -> Unit = {},
+    onRunSyncDiagnostics: () -> Unit = {},
     onImportClassesUri: (Uri) -> Unit,
     onAddTeacher: (name: String, username: String, telegramUserId: String, guestMinutes: Int) -> Unit,
     onImportTeachersUri: (Uri) -> Unit,
@@ -197,10 +208,44 @@ fun AdminSettingsScreen(
         if (uri != null) onImportTeachersUri(uri)
     }
 
+    val context = LocalContext.current
+    var showPairingQrScanner by remember { mutableStateOf(false) }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showPairingQrScanner = true
+        } else {
+            onShowMessage("Izin kamera diperlukan untuk Scan QR Pairing Web Admin")
+        }
+    }
+    val openQrPairingScanner = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            showPairingQrScanner = true
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     AdminLteTheme {
         var selectedSection by remember { mutableStateOf(AdminLteSection.DASHBOARD) }
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()
+
+        // Immediately pull fresh teachers/classes/devices when opening or switching Admin tabs
+        LaunchedEffect(selectedSection, uiState.config.casaOsApiToken) {
+            if (uiState.config.casaOsApiToken.isNotBlank() &&
+                (selectedSection == AdminLteSection.TEACHERS ||
+                    selectedSection == AdminLteSection.CLASSES ||
+                    selectedSection == AdminLteSection.DASHBOARD)
+            ) {
+                onSilentRefreshFromServer()
+            }
+        }
 
         BoxWithConstraints(
             modifier = Modifier
@@ -269,17 +314,35 @@ fun AdminSettingsScreen(
                                             color = AdminLteInk
                                         )
                                     }
-                                    if (selectedSection != AdminLteSection.SERVER) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalAlignment = Alignment.End
+                                    ) {
                                         Button(
-                                            onClick = { selectedSection = AdminLteSection.SERVER },
-                                            colors = ButtonDefaults.buttonColors(containerColor = AdminLteDanger),
+                                            onClick = openQrPairingScanner,
+                                            colors = ButtonDefaults.buttonColors(containerColor = AdminLteInfo),
                                             shape = RoundedCornerShape(8.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                             modifier = Modifier
                                                 .minimumInteractiveComponentSize()
-                                                .testTag("admin_fix_sync_banner_button")
+                                                .testTag("admin_banner_scan_qr_button")
                                         ) {
-                                            Text("Atur Token", style = MaterialTheme.typography.labelLarge)
+                                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.size(4.dp))
+                                            Text("Scan QR", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        if (selectedSection != AdminLteSection.SERVER) {
+                                            OutlinedButton(
+                                                onClick = { selectedSection = AdminLteSection.SERVER },
+                                                border = BorderStroke(1.dp, AdminLteDanger),
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("admin_fix_sync_banner_button")
+                                            ) {
+                                                Text("Diagnosa", style = MaterialTheme.typography.labelMedium, color = AdminLteDanger)
+                                            }
                                         }
                                     }
                                 }
@@ -302,21 +365,6 @@ fun AdminSettingsScreen(
                                     onCleanDummyTeachersQuick = onCleanDummyTeachersQuick,
                                     onDismissIssuedToken = onDismissIssuedToken,
                                     onShowMessage = onShowMessage,
-                                    onQuickSwitchRole = { newRole ->
-                                        val cfg = uiState.config
-                                        onSave(
-                                            newRole,
-                                            cfg.deviceId,
-                                            cfg.roomName,
-                                            cfg.casaOsUrl,
-                                            cfg.casaOsApiToken,
-                                            cfg.telegramBotUsername,
-                                            cfg.totpSecret,
-                                            cfg.totpPeriodSeconds,
-                                            cfg.defaultSessionMinutes,
-                                            null
-                                        )
-                                    },
                                     onSyncTwoWay = onSyncTwoWay,
                                     onNavigate = { selectedSection = it }
                                 )
@@ -357,6 +405,8 @@ fun AdminSettingsScreen(
                                     onGenerateFreshSecret = onGenerateFreshSecret,
                                     onTestConnection = onTestConnection,
                                     onSyncTwoWay = onSyncTwoWay,
+                                    onScanQrPairing = openQrPairingScanner,
+                                    onRunSyncDiagnostics = onRunSyncDiagnostics,
                                     onSetLockOnScreenOff = onSetLockOnScreenOff,
                                     onReleaseKioskMaintenance = onReleaseKioskMaintenance,
                                     onReapplyKioskHardening = onReapplyKioskHardening,
@@ -414,6 +464,18 @@ fun AdminSettingsScreen(
                     contentBody()
                 }
             }
+
+            if (showPairingQrScanner) {
+                QrScannerOverlay(
+                    title = "Scan QR Pairing Web Admin",
+                    hint = "Arahkan kamera ke QR Kode Pairing di Dashboard Web Admin CasaOS",
+                    onQrScanned = { raw ->
+                        showPairingQrScanner = false
+                        onRedeemQrPairing(raw)
+                    },
+                    onClose = { showPairingQrScanner = false }
+                )
+            }
         }
     }
 }
@@ -434,7 +496,6 @@ private fun AdminDashboardTab(
     onCleanDummyTeachersQuick: () -> Unit,
     onDismissIssuedToken: () -> Unit,
     onShowMessage: (String) -> Unit,
-    onQuickSwitchRole: (AppRole) -> Unit,
     onSyncTwoWay: (forceMerge: Boolean) -> Unit,
     onNavigate: (AdminLteSection) -> Unit
 ) {
@@ -634,27 +695,26 @@ private fun AdminDashboardTab(
 
         HorizontalDivider(color = AdminLteBorder)
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "Mode Perangkat:",
-                style = MaterialTheme.typography.labelLarge,
-                color = AdminLteInk
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+        Surface(
+            color = AdminLteCanvasBg,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, AdminLteBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                FilterChip(
-                    selected = cfg.role == AppRole.IFP,
-                    onClick = { if (cfg.role != AppRole.IFP) onQuickSwitchRole(AppRole.IFP) },
-                    label = { Text("Panel IFP") },
-                    modifier = Modifier.testTag("admin_role_ifp_chip")
+                Text(
+                    text = "Mode Perangkat: Khusus Panel IFP Kelas",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = AdminLteInk
                 )
-                FilterChip(
-                    selected = cfg.role == AppRole.TEACHER,
-                    onClick = { if (cfg.role != AppRole.TEACHER) onQuickSwitchRole(AppRole.TEACHER) },
-                    label = { Text("HP Guru") },
-                    modifier = Modifier.testTag("admin_role_teacher_chip")
+                Text(
+                    text = "Aplikasi ini fokus menjaga layar IFP kelas. Untuk guru, cukup buka Web Portal Guru (${cfg.casaOsUrl.ifBlank { "https://ifp.adminbkc.web.id" }}/guru) atau Bot Telegram di HP — tanpa perlu install APK.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AdminLteMuted
                 )
             }
         }
@@ -1401,6 +1461,8 @@ private fun AdminServerTab(
     onGenerateFreshSecret: () -> String,
     onTestConnection: (String, String) -> Unit,
     onSyncTwoWay: (forceMerge: Boolean) -> Unit,
+    onScanQrPairing: () -> Unit,
+    onRunSyncDiagnostics: () -> Unit,
     onSetLockOnScreenOff: (Boolean) -> Unit,
     onReleaseKioskMaintenance: () -> Unit,
     onReapplyKioskHardening: () -> Unit,
@@ -1441,6 +1503,41 @@ private fun AdminServerTab(
         title = "Koneksi Server CasaOS & Bot Telegram",
         accentColor = AdminLteSidebarActive
     ) {
+        Button(
+            onClick = onScanQrPairing,
+            colors = ButtonDefaults.buttonColors(containerColor = AdminLteInfo, contentColor = Color.White),
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("admin_server_scan_qr_pairing_button")
+        ) {
+            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(8.dp))
+            Text("Scan QR Pairing Web Admin (1 Detik Sinkron)")
+        }
+
+        if (uiState.lastSyncedAtMillis > 0L) {
+            val timeStr = remember(uiState.lastSyncedAtMillis) {
+                java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale("id", "ID"))
+                    .format(java.util.Date(uiState.lastSyncedAtMillis))
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = AdminLteSuccessPillBg,
+                border = BorderStroke(1.dp, AdminLteSuccess)
+            ) {
+                Text(
+                    text = "Terakhir sinkron: $timeStr · ${cfg.teachers.size} guru · ${cfg.classRooms.size} kelas",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AdminLteSuccessOnPill,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
+
         OutlinedTextField(
             value = casaOsUrl,
             onValueChange = { casaOsUrl = it },
@@ -1609,6 +1706,89 @@ private fun AdminServerTab(
         }
     }
 
+    // 1-Click Sync Diagnostics Card (Transparent 4-Step Check)
+    AdminLteCard(
+        title = "Diagnosa Sinkronisasi (APK ↔ Web)",
+        accentColor = AdminLteInfo
+    ) {
+        Text(
+            text = "Jika data guru atau kelas di APK terasa beda dengan Web Admin, tekan tombol di bawah untuk mengecek penyebab pastinya.",
+            style = MaterialTheme.typography.bodySmall,
+            color = AdminLteMuted
+        )
+        OutlinedButton(
+            onClick = onRunSyncDiagnostics,
+            enabled = !uiState.isRunningSyncDiagnostics,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("admin_run_sync_diagnostics_button")
+        ) {
+            if (uiState.isRunningSyncDiagnostics) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.Rounded.Troubleshoot, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.size(8.dp))
+            Text(if (uiState.isRunningSyncDiagnostics) "Memeriksa Koneksi & Data..." else "Cek Diagnosa Sinkronisasi Sekarang")
+        }
+
+        uiState.syncDiagnosticReport?.let { rep ->
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = AdminLteCanvasBg,
+                border = BorderStroke(1.dp, AdminLteBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DiagnosticRow("1. Internet", rep.internetOk, rep.internetDetail)
+                    DiagnosticRow("2. Server CasaOS", rep.serverReachable, rep.serverDetail)
+                    DiagnosticRow("3. Token Admin", rep.authOk, rep.authDetail)
+                    val countsMatch = rep.serverTeacherCount != null &&
+                        rep.serverTeacherCount == rep.localTeacherCount &&
+                        (rep.serverClassCount == null || rep.serverClassCount == rep.localClassCount)
+                    val dataDetail = if (rep.serverTeacherCount != null) {
+                        "APK: ${rep.localTeacherCount} guru, ${rep.localClassCount} kelas · Web: ${rep.serverTeacherCount} guru, ${rep.serverClassCount ?: "-"} kelas"
+                    } else {
+                        "APK: ${rep.localTeacherCount} guru, ${rep.localClassCount} kelas · Web: belum terbaca"
+                    }
+                    DiagnosticRow("4. Data Guru & Kelas", countsMatch, dataDetail)
+
+                    HorizontalDivider(color = AdminLteBorder)
+                    Text(
+                        text = "Saran: ${rep.summaryAdvice}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (rep.authOk && countsMatch) AdminLteInfo else AdminLteDanger
+                    )
+                    if (rep.authOk) {
+                        Button(
+                            onClick = { onSyncTwoWay(true) },
+                            enabled = !uiState.isSyncingWithServer,
+                            colors = ButtonDefaults.buttonColors(containerColor = AdminLteSuccess, contentColor = Color.White),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_diag_force_sync_button")
+                        ) {
+                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("Samakan Data Sekarang (APK ↔ Web)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Expandable Advanced Security Card
     AdminLteCard(
         title = "Pengaturan Lanjutan (Token Offline & PIN)",
@@ -1631,7 +1811,7 @@ private fun AdminServerTab(
     ) {
         if (!showAdvanced) {
             Text(
-                text = "Interval token offline: ${totpPeriodSeconds / 60} mnt · Auto-lock: ${if (defaultSessionMinutes > 0) "$defaultSessionMinutes mnt" else "Manual"} (ketuk untuk ubah)",
+                text = "Interval token offline: ${totpPeriodSeconds / 60} mnt · Auto-lock: ${if (defaultSessionMinutes > 0) "$defaultSessionMinutes mnt" else "Tanpa Batas (Disarankan)"} (ketuk untuk ubah)",
                 style = MaterialTheme.typography.bodyMedium,
                 color = AdminLteMuted
             )
@@ -1693,15 +1873,21 @@ private fun AdminServerTab(
                     style = MaterialTheme.typography.labelLarge,
                     color = AdminLteInk
                 )
+                Text(
+                    text = "Tips nyaman mengajar: pilih Tanpa Batas agar layar tetap terbuka sampai guru mengunci manual atau IFP dimatikan (tidak memutus pelajaran).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AdminLteMuted
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf(45 to "45 mnt", 90 to "90 mnt", 120 to "2 jam", 0 to "Manual").forEach { (mins, label) ->
+                    listOf(0 to "Tanpa Batas (Disarankan)", 45 to "45 mnt", 90 to "90 mnt", 120 to "2 jam").forEach { (mins, label) ->
                         FilterChip(
                             selected = defaultSessionMinutes == mins,
                             onClick = { defaultSessionMinutes = mins },
-                            label = { Text(label) }
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("admin_session_duration_chip_$mins")
                         )
                     }
                 }
@@ -2052,3 +2238,39 @@ private fun AdminServerTab(
         }
     }
 }
+
+@Composable
+private fun DiagnosticRow(
+    label: String,
+    ok: Boolean,
+    detail: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+            contentDescription = if (ok) "Normal" else "Perlu perhatian",
+            tint = if (ok) AdminLteInfo else AdminLteDanger,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = AdminLteInk
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (ok) AdminLteMuted else AdminLteDanger
+            )
+        }
+    }
+}
+

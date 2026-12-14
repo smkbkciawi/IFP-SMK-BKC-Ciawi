@@ -80,8 +80,7 @@ class ConfigRepository(private val context: Context) {
     }
 
     val configFlow: Flow<AppConfig> = context.ifpGuardDataStore.data.map { prefs ->
-        val roleName = prefs[Keys.ROLE] ?: AppRole.IFP.name
-        val role = runCatching { AppRole.valueOf(roleName) }.getOrDefault(AppRole.IFP)
+        val role = AppRole.IFP
 
         val sourceName = prefs[Keys.UNLOCK_SOURCE] ?: UnlockSource.OFFLINE_TOTP.name
         val source = runCatching { UnlockSource.valueOf(sourceName) }.getOrDefault(UnlockSource.OFFLINE_TOTP)
@@ -103,7 +102,7 @@ class ConfigRepository(private val context: Context) {
             telegramBotUsername = prefs[Keys.TELEGRAM_BOT_USERNAME] ?: "",
             totpSecret = prefs[Keys.TOTP_SECRET] ?: "",
             totpPeriodSeconds = prefs[Keys.TOTP_PERIOD_SECONDS] ?: 900,
-            defaultSessionMinutes = prefs[Keys.DEFAULT_SESSION_MINUTES] ?: 90,
+            defaultSessionMinutes = prefs[Keys.DEFAULT_SESSION_MINUTES] ?: 0,
             lockOnScreenOff = prefs[Keys.LOCK_ON_SCREEN_OFF] ?: true,
             adminPinSalt = prefs[Keys.ADMIN_PIN_SALT] ?: "",
             adminPinHash = prefs[Keys.ADMIN_PIN_HASH] ?: "",
@@ -616,6 +615,64 @@ class ConfigRepository(private val context: Context) {
                 val serverIds = teachers.map { it.id }.toSet()
                 val serverUsers = teachers.map { it.username.lowercase() }.filter { it.isNotBlank() }.toSet()
                 pending.removeAll(confirmedPendingTeacherIds)
+                pending.removeAll { pid -> pid in serverIds }
+                val merged = mergeServerWithPendingLocalTeachers(
+                    serverTeachers = teachers,
+                    localTeachers = localCurrent,
+                    remainingPendingIds = pending,
+                    serverIds = serverIds,
+                    serverUsers = serverUsers
+                )
+                prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(merged)
+                prefs[Keys.PENDING_TEACHER_IDS_JSON] = stringListAdapter.toJson(pending.toList())
+            }
+        }
+    }
+
+    suspend fun saveServerConnectionAndSnapshot(
+        casaOsUrl: String,
+        casaOsApiToken: String,
+        totpSecret: String? = null,
+        totpPeriodSeconds: Int? = null,
+        botUsername: String? = null,
+        announcement: String? = null,
+        classes: List<ClassRoomEntry>? = null,
+        teachers: List<TeacherEntry>? = null
+    ) {
+        val cleanUrl = casaOsUrl.trim().trimEnd('/')
+        val cleanToken = casaOsApiToken.trim()
+        context.ifpGuardDataStore.edit { prefs ->
+            if (cleanUrl.isNotBlank()) {
+                prefs[Keys.CASAOS_URL] = cleanUrl
+            }
+            if (cleanToken.isNotBlank()) {
+                prefs[Keys.CASAOS_API_TOKEN] = cleanToken
+            }
+            val normSecret = TotpEngine.normalizeSecret(totpSecret.orEmpty())
+            if (TotpEngine.isValidSecret(normSecret)) {
+                prefs[Keys.TOTP_SECRET] = normSecret
+            }
+            if (totpPeriodSeconds != null && totpPeriodSeconds in 60..3600) {
+                prefs[Keys.TOTP_PERIOD_SECONDS] = totpPeriodSeconds
+            }
+            if (!botUsername.isNullOrBlank()) {
+                val cleanBot = sanitizeBotUsername(botUsername)
+                if (cleanBot.isNotBlank()) {
+                    prefs[Keys.TELEGRAM_BOT_USERNAME] = cleanBot
+                }
+            }
+            val cleanAnn = announcement?.trim()?.take(200).orEmpty()
+            if (cleanAnn.isNotBlank()) {
+                prefs[Keys.SCHOOL_ANNOUNCEMENT] = cleanAnn
+            }
+            if (classes != null) {
+                prefs[Keys.CLASSES_JSON] = classesAdapter.toJson(classes)
+            }
+            if (teachers != null) {
+                val localCurrent = decodeTeachers(prefs[Keys.TEACHERS_JSON])
+                val pending = decodeStringSet(prefs[Keys.PENDING_TEACHER_IDS_JSON]).toMutableSet()
+                val serverIds = teachers.map { it.id }.toSet()
+                val serverUsers = teachers.map { it.username.lowercase() }.filter { it.isNotBlank() }.toSet()
                 pending.removeAll { pid -> pid in serverIds }
                 val merged = mergeServerWithPendingLocalTeachers(
                     serverTeachers = teachers,

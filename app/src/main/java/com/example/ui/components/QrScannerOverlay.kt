@@ -63,7 +63,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 fun QrScannerOverlay(
     onQrScanned: (String) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    title: String = "Scan QR Layar IFP",
+    hint: String = "Arahkan kamera ke QR dinamis di layar IFP"
 ) {
     BackHandler(enabled = true) { onClose() }
 
@@ -162,7 +164,7 @@ fun QrScannerOverlay(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Scan QR Layar IFP",
+                        text = title,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onBackground
                     )
@@ -208,7 +210,7 @@ fun QrScannerOverlay(
                 color = MaterialTheme.colorScheme.background.copy(alpha = 0.85f)
             ) {
                 Text(
-                    text = cameraError ?: "Arahkan kamera ke QR dinamis di layar IFP",
+                    text = cameraError ?: hint,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (cameraError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center,
