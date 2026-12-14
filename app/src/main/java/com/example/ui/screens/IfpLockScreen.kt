@@ -76,6 +76,8 @@ import com.example.ui.IfpGuardUiState
 import com.example.ui.components.GlassBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassPill
+import com.example.ui.components.InternetServerStatusPill
+import com.example.ui.components.VersionTagBadge
 import com.example.ui.components.timeAwareIndonesianGreeting
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MonoFontFamily
@@ -90,7 +92,8 @@ fun IfpLockScreen(
     onBackspacePressed: () -> Unit,
     onClearPressed: () -> Unit,
     onOpenAdmin: () -> Unit,
-    onDismissTamperWarning: () -> Unit = {}
+    onDismissTamperWarning: () -> Unit = {},
+    onReopenUpdatePopup: () -> Unit = {}
 ) {
     BackHandler(enabled = true) { }
 
@@ -318,8 +321,11 @@ fun IfpLockScreen(
                             .size(8.dp)
                             .clip(CircleShape)
                             .background(
-                                if (isOnline) MaterialTheme.colorScheme.tertiary
-                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                when {
+                                    !uiState.isInternetConnected -> MaterialTheme.colorScheme.error
+                                    isOnline -> MaterialTheme.colorScheme.tertiary
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
                             )
                     )
                 }
@@ -372,6 +378,25 @@ fun IfpLockScreen(
                     )
                 }
             }
+        }
+
+        // Unobtrusive bottom overlay: Internet/Server status (left) + Identical Version Code (bottom-right corner)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            InternetServerStatusPill(
+                isInternetConnected = uiState.isInternetConnected,
+                connectionState = uiState.connectionState
+            )
+            VersionTagBadge(
+                availableUpdate = uiState.availableAppUpdate,
+                onClickUpdate = onReopenUpdatePopup
+            )
         }
     }
 

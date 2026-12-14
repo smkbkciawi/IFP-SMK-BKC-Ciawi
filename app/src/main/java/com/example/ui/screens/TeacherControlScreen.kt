@@ -93,12 +93,15 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.ConnectionState
 import com.example.data.SupportMessageDto
+import com.example.ota.OtaUpdateManager
 import com.example.security.TotpEngine
 import com.example.ui.IfpGuardUiState
 import com.example.ui.components.GlassBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassPill
+import com.example.ui.components.InternetServerStatusPill
 import com.example.ui.components.QrScannerOverlay
+import com.example.ui.components.VersionTagBadge
 import com.example.ui.components.timeAwareIndonesianGreeting
 import com.example.ui.theme.MonoFontFamily
 import java.text.SimpleDateFormat
@@ -127,6 +130,7 @@ fun TeacherControlScreen(
     onOpenAdmin: () -> Unit,
     onLogout: () -> Unit,
     onInstallAppUpdate: () -> Unit = {},
+    onReopenUpdatePopup: () -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -289,8 +293,28 @@ fun TeacherControlScreen(
                     }
                 }
 
+                // Compact Internet Status + Identical Version Code Strip
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    InternetServerStatusPill(
+                        isInternetConnected = uiState.isInternetConnected,
+                        connectionState = uiState.connectionState
+                    )
+                    VersionTagBadge(
+                        availableUpdate = uiState.availableAppUpdate,
+                        onClickUpdate = onReopenUpdatePopup
+                    )
+                }
+
                 val pendingUpdate = uiState.availableAppUpdate
                 if (pendingUpdate != null) {
+                    val latestTag = OtaUpdateManager.formatVersionTag(
+                        pendingUpdate.versionName,
+                        pendingUpdate.versionCode
+                    )
                     GlassCard(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -312,7 +336,7 @@ fun TeacherControlScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Update Tersedia (v${pendingUpdate.versionName})",
+                                    text = "Update Tersedia ($latestTag)",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface

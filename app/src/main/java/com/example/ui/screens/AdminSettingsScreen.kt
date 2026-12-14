@@ -101,6 +101,7 @@ import com.example.data.ConnectionState
 import com.example.data.TeacherEntry
 import com.example.BuildConfig
 import com.example.kiosk.KioskController
+import com.example.ota.OtaUpdateManager
 import com.example.security.TotpEngine
 import com.example.ui.IfpGuardUiState
 import com.example.ui.admin.AdminLteCard
@@ -109,7 +110,9 @@ import com.example.ui.admin.AdminLteSection
 import com.example.ui.admin.AdminLteSidebar
 import com.example.ui.admin.AdminLteSmallBox
 import com.example.ui.admin.AdminLteTopBar
+import com.example.ui.components.InternetServerStatusPill
 import com.example.ui.components.TeacherRosterCard
+import com.example.ui.components.VersionTagBadge
 import com.example.ui.theme.AdminLteBorder
 import com.example.ui.theme.AdminLteCanvasBg
 import com.example.ui.theme.AdminLteDanger
@@ -576,6 +579,20 @@ private fun AdminDashboardTab(
             ) {
                 Text("Kelola Kelas", fontWeight = FontWeight.SemiBold)
             }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            InternetServerStatusPill(
+                isInternetConnected = uiState.isInternetConnected,
+                connectionState = uiState.connectionState
+            )
+            VersionTagBadge(
+                availableUpdate = uiState.availableAppUpdate,
+                onClickUpdate = { onNavigate(AdminLteSection.SERVER) }
+            )
         }
 
         if (cfg.classRooms.isNotEmpty()) {
@@ -1904,34 +1921,36 @@ private fun AdminServerTab(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val upd = uiState.availableAppUpdate
+            val currentTag = OtaUpdateManager.currentAppVersionTag()
+            val latestTag = upd?.let { OtaUpdateManager.formatVersionTag(it.versionName, it.versionCode) }
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = if (upd != null) AdminLteSuccessPillBg else AdminLteNeutralPillBg,
                 border = BorderStroke(1.dp, if (upd != null) AdminLteSuccess else AdminLteBorder)
             ) {
                 Text(
-                    text = if (upd != null) {
-                        "Tersedia Pembaruan v${upd.versionName} (Build ${upd.versionCode})"
+                    text = if (latestTag != null) {
+                        "Tersedia Pembaruan: $latestTag"
                     } else {
-                        "Terpasang: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · Terbaru"
+                        "Terpasang: $currentTag · Terbaru"
                     },
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
                     fontWeight = FontWeight.SemiBold,
                     color = if (upd != null) AdminLteSuccessOnPill else AdminLteInk,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
             Text(
-                text = if (upd != null) {
-                    "Versi terpasang: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}). " +
-                        "Server CasaOS memiliki v${upd.versionName} (Build ${upd.versionCode}). " +
+                text = if (upd != null && latestTag != null) {
+                    "Versi terpasang: $currentTag. " +
+                        "Server CasaOS memiliki $latestTag (kode identik dengan Web Admin). " +
                         if (uiState.isDeviceOwner) {
                             "Panel IFP akan memperbarui otomatis saat layar terkunci (jam ${upd.windowHoursWib} WIB) atau tekan tombol di bawah."
                         } else {
                             "Tekan tombol di bawah untuk langsung memperbarui tanpa menghapus APK lama."
                         }
                 } else {
-                    "Versi terpasang: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}). " +
+                    "Versi terpasang: $currentTag (kode identik dengan Web Admin). " +
                         "Unggah APK terbaru 1x di Web Admin CasaOS agar semua Panel IFP (Device Owner) otomatis memperbarui dirinya sendiri di jam sore saat layar terkunci."
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -1958,7 +1977,7 @@ private fun AdminServerTab(
                 Text(
                     text = when {
                         uiState.isInstallingOtaUpdate -> "Memproses Update (${uiState.otaDownloadProgressPercent}%)..."
-                        upd != null -> "Perbarui ke v${upd.versionName} Sekarang"
+                        latestTag != null -> "Perbarui ke $latestTag Sekarang"
                         else -> "Cek Pembaruan dari Server CasaOS"
                     }
                 )

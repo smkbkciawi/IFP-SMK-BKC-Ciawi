@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -35,6 +36,7 @@ import com.example.data.AppRole
 import com.example.kiosk.KioskController
 import com.example.ui.IfpGuardViewModel
 import com.example.ui.components.AdminPinDialog
+import com.example.ui.components.AppUpdateAvailableDialog
 import com.example.ui.screens.AdminSettingsScreen
 import com.example.ui.screens.IfpLockScreen
 import com.example.ui.screens.IfpUnlockedScreen
@@ -73,6 +75,13 @@ class MainActivity : ComponentActivity() {
                             setImmersiveBars(hidden = false)
                         }
                         viewModel.refreshDeviceOwnerStatus()
+                    },
+                    onSyncKeepScreenOn = { keepOn ->
+                        if (keepOn) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
                     },
                     onMinimizeToUseIfp = {
                         KioskController.openNativeIfpDesktop(this)
@@ -122,6 +131,7 @@ class MainActivity : ComponentActivity() {
 private fun IfpGuardAppRoot(
     viewModel: IfpGuardViewModel,
     onSyncLockTask: (Boolean) -> Unit,
+    onSyncKeepScreenOn: (Boolean) -> Unit,
     onMinimizeToUseIfp: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -132,6 +142,12 @@ private fun IfpGuardAppRoot(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { }
     )
+
+    // Opsi B: Keep IFP screen continuously awake while app is open (follows physical power button / IFP schedule)
+    val shouldKeepScreenOn = uiState.isLoaded && uiState.config.role == AppRole.IFP
+    LaunchedEffect(shouldKeepScreenOn) {
+        onSyncKeepScreenOn(shouldKeepScreenOn)
+    }
 
     // Enforce Android 13 Lock Task Mode only when in IFP mode, locked, and not inside Admin settings
     val shouldEnforceKioskLock = uiState.isLoaded &&
@@ -230,7 +246,8 @@ private fun IfpGuardAppRoot(
                         onTeacherLogin = viewModel::loginAsTeacher,
                         onClearTeacherLoginError = viewModel::clearTeacherLoginError,
                         onFetchPairingClasses = viewModel::fetchClassesForPairing,
-                        onCompleteSimpleSetup = viewModel::completeSimpleSetup
+                        onCompleteSimpleSetup = viewModel::completeSimpleSetup,
+                        onReopenUpdatePopup = viewModel::reopenAppUpdatePopup
                     )
                 }
                 uiState.config.role == AppRole.TEACHER -> {
@@ -248,6 +265,7 @@ private fun IfpGuardAppRoot(
                         onOpenAdmin = viewModel::openAdminPinDialog,
                         onLogout = viewModel::logoutTeacherMode,
                         onInstallAppUpdate = viewModel::installAvailableAppUpdate,
+                        onReopenUpdatePopup = viewModel::reopenAppUpdatePopup,
                         onShowMessage = viewModel::showMessage
                     )
                 }
@@ -258,7 +276,8 @@ private fun IfpGuardAppRoot(
                         onBackspacePressed = viewModel::onBackspacePressed,
                         onClearPressed = viewModel::onClearPressed,
                         onOpenAdmin = viewModel::openAdminPinDialog,
-                        onDismissTamperWarning = viewModel::dismissTamperWarning
+                        onDismissTamperWarning = viewModel::dismissTamperWarning,
+                        onReopenUpdatePopup = viewModel::reopenAppUpdatePopup
                     )
                 }
                 else -> {
@@ -267,7 +286,8 @@ private fun IfpGuardAppRoot(
                         onLockNow = { viewModel.lockIfpScreen(notifyServer = true) },
                         onMinimizeToUseIfp = onMinimizeToUseIfp,
                         onExtendMinutes = viewModel::extendCurrentSession,
-                        onOpenAdmin = viewModel::openAdminPinDialog
+                        onOpenAdmin = viewModel::openAdminPinDialog,
+                        onReopenUpdatePopup = viewModel::reopenAppUpdatePopup
                     )
                 }
             }
@@ -278,6 +298,22 @@ private fun IfpGuardAppRoot(
                     errorText = uiState.adminPinError,
                     onDismiss = viewModel::dismissAdminPinDialog,
                     onSubmitPin = viewModel::submitAdminPin
+                )
+            }
+
+            val popupRelease = uiState.availableAppUpdate
+            if (popupRelease != null &&
+                popupRelease.versionCode != uiState.dismissedOtaVersionCode &&
+                !uiState.showAdminPinDialog
+            ) {
+                AppUpdateAvailableDialog(
+                    release = popupRelease,
+                    isDeviceOwner = uiState.isDeviceOwner,
+                    isInstalling = uiState.isInstallingOtaUpdate,
+                    progressPercent = uiState.otaDownloadProgressPercent,
+                    statusMessage = uiState.otaStatusMessage,
+                    onUpdateNow = viewModel::installAvailableAppUpdate,
+                    onDismissLater = viewModel::dismissAppUpdatePopup
                 )
             }
         }

@@ -57,6 +57,8 @@ import com.example.ui.IfpGuardUiState
 import com.example.ui.components.GlassBackdrop
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassPill
+import com.example.ui.components.InternetServerStatusPill
+import com.example.ui.components.VersionTagBadge
 import com.example.ui.components.timeAwareIndonesianGreeting
 import com.example.ui.theme.MonoFontFamily
 
@@ -66,7 +68,8 @@ fun IfpUnlockedScreen(
     onLockNow: () -> Unit,
     onMinimizeToUseIfp: () -> Unit,
     onExtendMinutes: (Int) -> Unit,
-    onOpenAdmin: () -> Unit
+    onOpenAdmin: () -> Unit,
+    onReopenUpdatePopup: () -> Unit = {}
 ) {
     val greetingWord = remember(uiState.currentTimeMillis / 60_000L) {
         timeAwareIndonesianGreeting(uiState.currentTimeMillis)
@@ -420,6 +423,25 @@ fun IfpUnlockedScreen(
                     modifier = Modifier.size(20.dp)
                 )
             }
+        }
+
+        // Bottom overlay: Internet status (left) + Identical Version Code (bottom-right)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            InternetServerStatusPill(
+                isInternetConnected = uiState.isInternetConnected,
+                connectionState = uiState.connectionState
+            )
+            VersionTagBadge(
+                availableUpdate = uiState.availableAppUpdate,
+                onClickUpdate = onReopenUpdatePopup
+            )
         }
     }
 }

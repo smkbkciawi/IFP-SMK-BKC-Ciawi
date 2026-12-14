@@ -1,7 +1,12 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -63,6 +68,7 @@ data class IfpGuardUiState(
     val isHardeningActive: Boolean = false,
     val isMaintenanceUnlocked: Boolean = false,
     val currentTimeMillis: Long = System.currentTimeMillis(),
+    val isInternetConnected: Boolean = true,
     val connectionState: ConnectionState = ConnectionState.NOT_CONFIGURED,
     val enteredToken: String = "",
     val isVerifyingToken: Boolean = false,
@@ -105,6 +111,7 @@ data class IfpGuardUiState(
     val importedTeacherSummary: String? = null,
     // OTA Self-Update state (silent Device Owner for IFP, 1-tap Update prompt for Teacher APK)
     val availableAppUpdate: OtaReleaseInfo? = null,
+    val dismissedOtaVersionCode: Int = 0,
     val isInstallingOtaUpdate: Boolean = false,
     val otaDownloadProgressPercent: Int = 0,
     val otaStatusMessage: String? = null
@@ -125,6 +132,9 @@ data class IfpGuardUiState(
 class IfpGuardViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ConfigRepository(application.applicationContext)
     private val apiClient = CasaOsApiClient()
+    private val connectivityManager: ConnectivityManager? =
+        application.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var maintenanceModeUnlocked: Boolean = false
 
@@ -132,12 +142,14 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         IfpGuardUiState(
             isDeviceOwner = KioskController.isDeviceOwner(application.applicationContext),
             isHomeLauncherEnabled = KioskController.isHomeLauncherEnabled(application.applicationContext),
-            isHardeningActive = KioskController.isHardeningActive(application.applicationContext)
+            isHardeningActive = KioskController.isHardeningActive(application.applicationContext),
+            isInternetConnected = checkInternetConnectedNow()
         )
     )
     val uiState: StateFlow<IfpGuardUiState> = _uiState.asStateFlow()
 
     init {
+        registerInternetMonitor()
         viewModelScope.launch {
             val initialSecret = repository.ensureTotpSecretInitialized()
             _uiState.update { it.copy(generatedPreviewSecret = initialSecret) }
@@ -223,16 +235,88 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             var pollCycle = 0
             while (isActive) {
+                val internetNow = checkInternetConnectedNow()
+                if (_uiState.value.isInternetConnected != internetNow) {
+                    _uiState.update { it.copy(isInternetConnected = internetNow) }
+                }
                 val state = _uiState.value
                 val cfg = state.config
                 if (cfg.casaOsUrl.isNotBlank() && (cfg.isSetupComplete || state.showAdminSettings)) {
                     pollCasaOsServer(cfg, syncRoster = (pollCycle % 3 == 0))
                     flushPendingAlertsIfAny(cfg)
+                } else if (cfg.casaOsUrl.isNotBlank() && internetNow && pollCycle % 4 == 0) {
+                    checkServerHealthForAppUpdate(cfg)
                 }
                 pollCycle++
                 delay(4000L)
             }
         }
+    }
+
+    private fun checkInternetConnectedNow(): Boolean {
+        val cm = connectivityManager ?: return false
+        return runCatching {
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            if (!hasInternet) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            } else {
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun registerInternetMonitor() {
+        val cm = connectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                updateInternetState()
+            }
+
+            override fun onLost(network: Network) {
+                updateInternetState()
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities
+            ) {
+                updateInternetState()
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }
+    }
+
+    private fun updateInternetState() {
+        val onlineNow = checkInternetConnectedNow()
+        _uiState.update { prev ->
+            if (prev.isInternetConnected == onlineNow) {
+                prev
+            } else {
+                prev.copy(
+                    isInternetConnected = onlineNow,
+                    connectionState = if (!onlineNow && prev.config.casaOsUrl.isNotBlank()) {
+                        ConnectionState.OFFLINE
+                    } else {
+                        prev.connectionState
+                    }
+                )
+            }
+        }
+    }
+
+    override fun onCleared() {
+        val cb = networkCallback
+        if (cb != null) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+            networkCallback = null
+        }
+        super.onCleared()
     }
 
     private fun computeLiveTotp(cfg: AppConfig, nowMillis: Long): String {
@@ -1787,13 +1871,22 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         return null
     }
 
+    fun dismissAppUpdatePopup() {
+        val verCode = _uiState.value.availableAppUpdate?.versionCode ?: return
+        _uiState.update { it.copy(dismissedOtaVersionCode = verCode) }
+    }
+
+    fun reopenAppUpdatePopup() {
+        _uiState.update { it.copy(dismissedOtaVersionCode = 0) }
+    }
+
     fun installAvailableAppUpdate() {
         if (_uiState.value.isInstallingOtaUpdate) return
         viewModelScope.launch {
             val cfg = repository.getCurrentConfig()
             val release = _uiState.value.availableAppUpdate ?: checkServerHealthForAppUpdate(cfg)
             if (release == null) {
-                showMessage("Aplikasi sudah versi terbaru (v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}).")
+                showMessage("Aplikasi sudah versi terbaru (${OtaUpdateManager.currentAppVersionTag()}).")
                 return@launch
             }
             performOtaInstall(cfg, release, silentIfDeviceOwner = true)

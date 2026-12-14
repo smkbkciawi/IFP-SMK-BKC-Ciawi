@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.example.BuildConfig
 import com.example.kiosk.KioskController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,6 +44,23 @@ data class OtaReleaseInfo(
 object OtaUpdateManager {
 
     const val ACTION_OTA_INSTALL_RESULT = "com.example.action.OTA_INSTALL_RESULT"
+
+    /**
+     * Produces a concise, character-for-character identical build tag shown across APK screens
+     * and Web Admin CasaOS (e.g., "v1.15 · BKC-115") so operators can verify updates at a glance.
+     */
+    fun formatVersionTag(versionName: String?, versionCode: Int): String {
+        val cleanName = versionName
+            ?.trim()
+            ?.removePrefix("v")
+            ?.removePrefix("V")
+            ?.takeIf { it.isNotBlank() }
+            ?: "1.$versionCode"
+        return "v$cleanName · BKC-$versionCode"
+    }
+
+    fun currentAppVersionTag(): String =
+        formatVersionTag(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
 
     private val downloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
