@@ -18,6 +18,13 @@ SERVER_JS_FILE="${APP_DIR}/server.js"
 APK_DEST="${APP_DIR}/IFP-SMK-BKC-Ciawi.apk"
 APK_ARG_URL="${1:-}"
 
+if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+  if [ -e "${APP_DIR}" ] && [ ! -w "${APP_DIR}" ]; then
+    echo "[INFO] Memerlukan akses sudo untuk memperbarui ${APP_DIR}..."
+    exec sudo bash "$0" "$@"
+  fi
+fi
+
 echo "=================================================================="
 echo "  INSTALASI SERVER IFP SMK BHAKTI KENCANA CIAWI (PORT 8788)"
 echo "=================================================================="
@@ -152,7 +159,7 @@ let state = {
     otaWindowHoursWib: '15-22'
   }
 };
-const SERVER_VERSION = '2.9-ghapk';
+const SERVER_VERSION = '3.0-apkmenu';
 const DATA_BAK_FILE = DATA_FILE + '.bak';
 const TOKEN_VAULT_KEY = crypto.createHash('sha256').update((API_TOKEN || 'bkc') + ':' + (SECRET || 'ifp') + ':tok-vault-v1').digest();
 let saveSeq = 0;
@@ -973,6 +980,10 @@ function resolveApkInfo() {
 }
 
 let ghApkSyncInFlight = null;
+function getGithubDirectApkUrl() {
+  if (!GITHUB_APK_REPO) return '';
+  return 'https://github.com/' + GITHUB_APK_REPO + '/releases/download/latest/' + encodeURIComponent(GITHUB_APK_ASSET);
+}
 async function syncApkFromGithub(triggerSource, forceDownload) {
   if (!GITHUB_APK_REPO) {
     return { ok: false, updated: false, error: 'Repository GitHub APK belum dikonfigurasi' };
@@ -986,29 +997,65 @@ async function syncApkFromGithub(triggerSource, forceDownload) {
       };
       if (GITHUB_TOKEN) ghHeaders['Authorization'] = 'Bearer ' + GITHUB_TOKEN;
 
-      let relRes = await fetch(GITHUB_APK_API_BASE + '/repos/' + GITHUB_APK_REPO + '/releases/tags/latest', {
-        headers: ghHeaders,
-        signal: AbortSignal.timeout(20000)
-      });
-      if (relRes.status === 404) {
-        relRes = await fetch(GITHUB_APK_API_BASE + '/repos/' + GITHUB_APK_REPO + '/releases/latest', {
+      let dlUrl = '';
+      let assetKey = '';
+      let expectedSize = 0;
+
+      // 1) Coba GitHub Releases API dulu (paling hemat kuota untuk deteksi perubahan)
+      try {
+        let relRes = await fetch(GITHUB_APK_API_BASE + '/repos/' + GITHUB_APK_REPO + '/releases/tags/latest', {
           headers: ghHeaders,
-          signal: AbortSignal.timeout(20000)
+          signal: AbortSignal.timeout(15000)
         });
+        if (relRes.status === 404) {
+          relRes = await fetch(GITHUB_APK_API_BASE + '/repos/' + GITHUB_APK_REPO + '/releases/latest', {
+            headers: ghHeaders,
+            signal: AbortSignal.timeout(15000)
+          });
+        }
+        if (relRes.ok) {
+          const rel = await relRes.json();
+          const assets = Array.isArray(rel && rel.assets) ? rel.assets : [];
+          const asset = assets.find(a => String(a && a.name || '').toLowerCase() === GITHUB_APK_ASSET.toLowerCase()) ||
+            assets.find(a => /\.apk$/i.test(String(a && a.name || '')));
+          if (asset && asset.browser_download_url) {
+            dlUrl = String(asset.browser_download_url);
+            expectedSize = Number(asset.size || 0);
+            assetKey = String(asset.id || '') + ':' + String(asset.updated_at || '') + ':' + String(expectedSize);
+          }
+        }
+      } catch {}
+
+      // 2) Fallback langsung ke URL publik GitHub Release (bebas rate-limit 60/jam API GitHub!)
+      if (!dlUrl) {
+        const directUrl = getGithubDirectApkUrl();
+        try {
+          const headRes = await fetch(directUrl, {
+            method: 'HEAD',
+            headers: { 'User-Agent': 'IFP-SMK-BKC-Server/' + SERVER_VERSION },
+            redirect: 'follow',
+            signal: AbortSignal.timeout(15000)
+          });
+          if (headRes.ok) {
+            dlUrl = directUrl;
+            expectedSize = Number(headRes.headers.get('content-length') || 0);
+            const et = String(headRes.headers.get('etag') || headRes.headers.get('last-modified') || '');
+            assetKey = 'direct:' + et + ':' + String(expectedSize);
+          }
+        } catch {}
+        if (!dlUrl && forceDownload) {
+          dlUrl = directUrl;
+          assetKey = 'direct-force:' + Date.now();
+        }
       }
-      if (!relRes.ok) {
-        return { ok: false, updated: false, error: 'GitHub Release belum ditemukan (HTTP ' + relRes.status + '). Pastikan GitHub Actions Build APK sudah selesai.' };
+
+      if (!dlUrl || !/^https?:\/\//i.test(dlUrl)) {
+        return { ok: false, updated: false, error: 'APK belum tersedia di GitHub Release latest. Pastikan proses GitHub Actions Build APK sudah selesai.' };
       }
-      const rel = await relRes.json();
-      const assets = Array.isArray(rel && rel.assets) ? rel.assets : [];
-      const asset = assets.find(a => String(a && a.name || '').toLowerCase() === GITHUB_APK_ASSET.toLowerCase()) ||
-        assets.find(a => /\.apk$/i.test(String(a && a.name || '')));
-      if (!asset || !asset.browser_download_url) {
-        return { ok: false, updated: false, error: 'File .apk belum ditemukan di GitHub Release latest.' };
-      }
-      const assetKey = String(asset.id || '') + ':' + String(asset.updated_at || '') + ':' + String(asset.size || 0);
+
       const localExists = fs.existsSync(APK_FILE) && fs.statSync(APK_FILE).size > 1024;
-      if (!forceDownload && localExists && state.lastGithubApkAssetKey === assetKey && fs.statSync(APK_FILE).size === Number(asset.size || 0)) {
+      const localSize = localExists ? fs.statSync(APK_FILE).size : 0;
+      if (!forceDownload && localExists && assetKey && state.lastGithubApkAssetKey === assetKey && (expectedSize <= 0 || localSize === expectedSize)) {
         const cur = resolveApkInfo();
         return {
           ok: true,
@@ -1022,10 +1069,6 @@ async function syncApkFromGithub(triggerSource, forceDownload) {
         };
       }
 
-      const dlUrl = String(asset.browser_download_url);
-      if (!/^https?:\/\//i.test(dlUrl)) {
-        return { ok: false, updated: false, error: 'URL unduhan GitHub tidak valid.' };
-      }
       const dlHeaders = { 'User-Agent': 'IFP-SMK-BKC-Server/' + SERVER_VERSION };
       if (GITHUB_TOKEN) dlHeaders['Authorization'] = 'Bearer ' + GITHUB_TOKEN;
       const dlRes = await fetch(dlUrl, {
@@ -1051,12 +1094,12 @@ async function syncApkFromGithub(triggerSource, forceDownload) {
       apkMetaCache = { key: '', versionCode: 0, versionName: '', sha256: '' };
       const info = resolveApkInfo();
       const prevKey = state.lastGithubApkAssetKey;
-      state.lastGithubApkAssetKey = assetKey;
+      state.lastGithubApkAssetKey = assetKey || ('size:' + info.sizeBytes + ':' + info.sha256.slice(0, 12));
       state.lastGithubApkSyncAt = Date.now();
       saveState();
 
       const verTag = info.versionName ? ('v' + info.versionName + (info.versionCode > 0 ? (' (b' + info.versionCode + ')') : '')) : 'terbaru';
-      if (triggerSource === 'auto' && prevKey !== assetKey) {
+      if (triggerSource === 'auto' && prevKey !== state.lastGithubApkAssetKey) {
         console.log('[OK] Auto-sync APK dari GitHub berhasil:', verTag, (info.sizeBytes / 1048576).toFixed(2), 'MB');
         notifyAdmins('📦 APK IFP ' + verTag + ' (' + (info.sizeBytes / 1048576).toFixed(2) + ' MB) otomatis masuk dari GitHub ke server CasaOS & siap di menu Unduh APK!');
       }
@@ -1392,17 +1435,18 @@ const ADMIN_HTML = [
   '<p id="loginErr" style="color:var(--red);font-size:13px;font-weight:700;margin:10px 0 0;text-align:center"></p></div></div>',
   '<div id="appBox" class="wrap hide">',
   '<aside class="side"><div class="brand"><img src="/icon.svg" alt="SMK BKC" width="38" height="38" style="border-radius:10px;display:block;flex-shrink:0"><div><div class="brand-title">IFP SMK BKC</div><div class="brand-sub">Ciawi · AdminLTE</div></div></div>',
-  '<div class="side-status"><div class="side-status-k">SERVER CASAOS</div><div class="side-status-v"><span class="dot"></span><span id="sideSyncTxt">Sinkron 2 Arah Aktif</span></div></div>',
+  '<div class="side-status"><div class="side-status-k">SERVER CASAOS</div><div class="side-status-v"><span class="dot"></span><span id="sideSyncTxt">v3.0-apkmenu · Aktif</span></div></div>',
   '<div class="nav">',
   '<button data-tab="dash" class="active"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>Dashboard</button>',
   '<button data-tab="classes"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 4h5v8l-2.5-1.5L6 12V4z"/></svg>Data Kelas</button>',
   '<button data-tab="teachers"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>Guru & Token</button>',
   '<button data-tab="devices"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>Panel IFP</button>',
+  '<button data-tab="apk"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>Unduh & APK</button>',
   '<button data-tab="support"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg>Pesan Guru</button>',
   '<button data-tab="settings"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>Server & Bot</button>',
   '</div><div class="side-foot"><button id="sideLogoutBtn"><svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg>Keluar Dashboard</button></div></aside>',
   '<div class="main"><header class="top"><div><div id="pageTitle" class="top-t">Dashboard</div><div id="pageSub" class="top-sub">Admin IFP · Sinkron 2 arah otomatis dengan APK Panel IFP</div></div>',
-  '<div class="top-acts"><span class="sync-pill" id="liveSyncPill">● Live Sync</span><a class="btn btn-ok btn-sm" href="/download/apk">Unduh APK</a><button class="btn btn-sec btn-sm" id="refreshBtn">Refresh</button><button class="btn btn-err btn-sm" id="logoutBtn">Keluar</button></div></header>',
+  '<div class="top-acts"><span class="sync-pill" id="liveSyncPill">● Live Sync</span><button class="btn btn-info btn-sm" id="topSyncGhBtn">Tarik APK GitHub</button><a class="btn btn-ok btn-sm" href="/download/apk">Unduh APK</a><button class="btn btn-sec btn-sm" id="refreshBtn">Refresh</button><button class="btn btn-err btn-sm" id="logoutBtn">Keluar</button></div></header>',
   '<main class="content"><div id="flash" class="msg hide"></div>',
   '<section id="tab-dash">',
   '<div class="grid4">',
@@ -1422,7 +1466,7 @@ const ADMIN_HTML = [
   '<div class="muted" style="margin-bottom:10px">Agar APK langsung sinkron daftar guru, kelas, dan token tanpa ketik API Token panjang: tekan tombol di bawah lalu <b>Scan QR</b> dari APK (atau ketik 6 angka / ketik <b>/pair</b> di Bot Telegram).</div>',
   '<div id="pairCodeBox" class="msg hide" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><div id="pairQrWrap" style="width:116px;height:116px;background:#fff;padding:6px;border:2px solid #9A6000;border-radius:10px;flex-shrink:0"></div><div><div style="font-size:11px;font-weight:800;color:#7E4F00;text-transform:uppercase;letter-spacing:.4px">Scan QR ini dari APK atau ketik 6 angka:</div><strong id="pairCodeVal" class="totp-val">- - - - - -</strong><div id="pairCodeMeta" class="muted" style="margin-top:2px"></div></div></div><div class="item-acts"><button type="button" class="btn btn-info btn-sm" id="copyPairCodeBtn">Salin Kode</button><button type="button" class="btn btn-out-red btn-sm" id="revokePairCodeBtn">Batalkan</button></div></div>',
   '<div class="row" style="margin-bottom:0"><button type="button" class="btn btn-ok" id="genPairCodeBtn">Buat QR & Kode Pairing 6 Digit (10 Menit)</button></div></div></div>',
-  '<div class="card"><div class="card-accent"></div><div class="card-h"><span>File Aplikasi Android & Auto-Update Panel IFP (OTA)</span><span id="apkStatusBadge" class="badge b-neu">Memeriksa...</span></div><div class="card-b"><div class="row"><button class="btn btn-ok" id="syncGhApkBtn">Tarik APK Terbaru dari GitHub</button><a class="btn btn-sec" href="/download/apk">Unduh APK</a><button class="btn btn-info" id="otaTriggerAllBtn">Update Semua Panel IFP Sekarang</button></div><div class="row" style="margin-bottom:8px"><input id="apkFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-out" id="uploadApkBtn">Unggah APK Manual</button></div><div id="otaHintTxt" class="muted">Auto-sinkron GitHub aktif: APK hasil build GitHub otomatis masuk ke server CasaOS (cek tiap 10 menit / klik Tarik APK Terbaru dari GitHub) dan langsung siap di menu Unduh APK.</div></div></div>',
+  '<div class="card"><div class="card-accent"></div><div class="card-h"><span>APK Panel IFP & Auto-Sinkron GitHub</span><span id="dashApkBadge" class="badge b-neu">Memeriksa...</span></div><div class="card-b"><div class="row" style="margin-bottom:0"><a class="btn btn-ok" href="/download/apk">Unduh APK</a><button class="btn btn-info" id="dashSyncGhBtn">Tarik APK dari GitHub</button><button class="btn btn-out" id="goApkTabBtn">Buka Menu Unduh & APK</button></div></div></div>',
   '</section>',
   '<section id="tab-classes" class="hide">',
   '<div class="card"><div class="card-accent"></div><div class="card-h"><span>Tambah / Impor Identitas Kelas</span><a class="btn btn-info btn-sm" href="/api/classes/template.csv">Unduh Template (.csv)</a></div><div class="card-b">',
@@ -1440,6 +1484,13 @@ const ADMIN_HTML = [
   '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h"><span id="tCountHdr">Guru Terdaftar (0)</span><div class="item-acts"><button class="btn btn-out btn-sm" id="toggleAllTokBtn">Tampilkan Semua Token</button><button class="btn btn-info btn-sm" id="copyAllTeachersBtn">Salin Semua (WA)</button><button class="btn btn-sec btn-sm" id="exportTeachersCsvBtn">Unduh CSV</button><button class="btn btn-ok btn-sm" id="printAllCardsBtn">Cetak Semua Kartu PDF</button></div></div><div class="card-b" id="tRows"></div></div>',
   '</section>',
   '<section id="tab-devices" class="hide"><div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span>Kontrol Jarak Jauh Panel IFP</span><button class="btn btn-err btn-sm" id="lockAllBtn">Kunci Semua Panel</button></div><div class="card-b" id="devRows"></div></div></section>',
+  '<section id="tab-apk" class="hide">',
+  '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h"><span>Unduh APK Panel IFP & Sinkron Otomatis GitHub</span><span id="apkStatusBadge" class="badge b-neu">Memeriksa...</span></div><div class="card-b">',
+  '<div class="msg msg-blue"><b>Otomatis dari GitHub:</b> Setiap selesai push & GitHub selesai build APK, server CasaOS otomatis menarik APK terbaru setiap <b>5 menit</b> dan langsung masuk ke tombol <b>Unduh APK</b> di bawah. Klik <b>Tarik APK Terbaru dari GitHub</b> jika ingin langsung masuk detik ini juga.</div>',
+  '<div class="row"><a class="btn btn-ok" href="/download/apk">Unduh APK Panel IFP</a><button class="btn btn-info" id="syncGhApkBtn">Tarik APK Terbaru dari GitHub</button><button class="btn btn-sec" id="copyApkTabBtn">Salin Link Unduh</button><button class="btn btn-out" id="otaTriggerAllBtn">Update Semua Panel IFP Sekarang</button></div>',
+  '<div id="otaHintTxt" class="muted">Memeriksa status sinkronisasi GitHub...</div></div></div>',
+  '<div class="card"><div class="card-accent"></div><div class="card-h"><span>Unggah APK Manual (Cadangan Offline)</span></div><div class="card-b"><div class="row" style="margin-bottom:0"><input id="apkFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-out" id="uploadApkBtn">Unggah APK Manual</button></div></div></div>',
+  '</section>',
   '<section id="tab-support" class="hide"><div class="card acc-blue"><div class="card-accent"></div><div class="card-h">Pesan Bantuan Guru (Tersinkron ke Bot Telegram)</div><div class="card-b"><div class="row">',
   '<input id="supUser" placeholder="Username Guru (mis. busiti)"><input id="supTxt" placeholder="Tulis balasan Admin IT..."><button class="btn btn-ok" id="supSendBtn">Kirim Balasan</button></div>',
   '<div style="overflow-x:auto"><table><thead><tr><th>Waktu</th><th>Guru</th><th>Kelas</th><th>Pengirim</th><th>Pesan</th></tr></thead><tbody id="supRows"></tbody></table></div></div></div></section>',
@@ -1464,6 +1515,7 @@ const ADMIN_HTML = [
   '<button data-tab="classes"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg>Kelas</button>',
   '<button data-tab="teachers"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>Guru</button>',
   '<button data-tab="devices"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/></svg>Panel</button>',
+  '<button data-tab="apk"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>APK</button>',
   '<button data-tab="support"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg>Pesan</button>',
   '<button data-tab="settings"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58-.92-1.6-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54h-3.84l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96-.92 1.6 2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58.92 1.6 2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54h3.84l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96.92-1.6-2.01-1.58z"/></svg>Server</button>',
   '</nav></div>',
@@ -1485,9 +1537,10 @@ const ADMIN_HTML = [
   'function cell(tr,txt){const td=document.createElement("td");td.textContent=txt;tr.appendChild(td);return td;}',
   'function mkBadge(txt,cls){const s=document.createElement("span");s.className="badge "+cls;s.textContent=txt;return s;}',
   'function mkBtn(txt,cls,fn){const b=document.createElement("button");b.className="btn "+cls;b.textContent=txt;b.onclick=fn;return b;}',
-  'function switchTab(id){const titles={dash:"Dashboard",classes:"Data Kelas",teachers:"Guru & Token",devices:"Panel IFP",support:"Pesan Guru",settings:"Server & Bot"};document.querySelectorAll(".nav button,.mob-bar button").forEach(x=>x.classList.toggle("active",x.dataset.tab===id));$("pageTitle").textContent=titles[id]||"Dashboard";["dash","classes","teachers","devices","support","settings"].forEach(k=>$("tab-"+k).classList.toggle("hide",k!==id));}',
+  'function switchTab(id){const titles={dash:"Dashboard",classes:"Data Kelas",teachers:"Guru & Token",devices:"Panel IFP",apk:"Unduh & Update APK",support:"Pesan Guru",settings:"Server & Bot"};document.querySelectorAll(".nav button,.mob-bar button").forEach(x=>x.classList.toggle("active",x.dataset.tab===id));$("pageTitle").textContent=titles[id]||"Dashboard";["dash","classes","teachers","devices","apk","support","settings"].forEach(k=>$("tab-"+k).classList.toggle("hide",k!==id));}',
   'document.querySelectorAll(".nav button,.mob-bar button").forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));',
   '$("goDevicesBtn").onclick=()=>switchTab("devices");',
+  '$("goApkTabBtn").onclick=()=>switchTab("apk");',
   'document.querySelectorAll("#emDurChips .chip").forEach(c=>c.onclick=()=>{document.querySelectorAll("#emDurChips .chip").forEach(x=>x.classList.remove("active"));c.classList.add("active");emDurMin=Number(c.dataset.min||120);});',
   'function renderDashTotp(){$("dashTotpCode").textContent=dashTotpRaw?(showDashTotp?dashTotpRaw.split("").join(" "):"• • • • • •"):"- - - - - -";$("dashTotpInfo").textContent=dashTotpRaw?("Berganti dalam "+Math.floor(dashTotpRem/60)+" mnt "+(dashTotpRem%60)+" dtk · Berlaku di semua panel kelas (aktif offline)"):"Token dinamis belum dikonfigurasi.";}',
   'let lastRenderedPairQr="";',
@@ -1508,7 +1561,7 @@ const ADMIN_HTML = [
   'async function loadAll(isAuto){const [h,d,c,t,s,cfg,tok,pc]=await Promise.all([api("/api/health"),api("/api/devices"),api("/api/classes"),api("/api/teachers"),api("/api/support/messages"),api("/api/settings"),api("/api/totp/current"),api("/api/pairing/code")]);',
   'const activeEl=document.activeElement;',
   'if(h&&typeof h.announcement==="string"&&activeEl!==$("annIn"))$("annIn").value=h.announcement;',
-  'if(h){serverApkVerCode=Number(h.apkVersionCode||0);const ab=$("apkStatusBadge");const ok=Boolean(h.apkAvailable);ab.className="badge "+(ok?"b-blue":"b-neu");const vTag=fmtVerTag(h.apkVersionName,h.apkVersionCode);const verTxt=vTag?(vTag+" · "):"";const mb=h.apkSizeBytes>0?(" · "+(h.apkSizeBytes/1048576).toFixed(2)+" MB"):"";const dt=h.apkUpdatedAtMillis>0?(" · "+new Date(h.apkUpdatedAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"";ab.textContent=ok?(verTxt+"Siap"+mb+dt):"Belum Diunggah";const vq=h.apkUpdatedAtMillis>0?("?v="+h.apkUpdatedAtMillis):"";document.querySelectorAll("a[href^=\\"/download/apk\\"]").forEach(a=>{a.href="/download/apk"+vq;});const ow=String(h.otaWindowHoursWib||"15-22").replace(/[^0-9-]/g,"")||"15-22";const ghTxt=h.apkGithubRepo?("Auto-sinkron GitHub ("+h.apkGithubRepo+") cek otomatis tiap 10 menit · "):"";const otaHint=$("otaHintTxt");if(otaHint)otaHint.textContent=ghTxt+(h.otaAutoUpdateEnabled!==false?("Semua Panel IFP otomatis update saat layar terkunci pada jam "+ow+" WIB, atau langsung via tombol Update Semua Panel."):("Auto-update terjadwal nonaktif. Gunakan tombol Update Semua Panel IFP Sekarang."));} ',
+  'if(h){if(h.serverVersion&&$("sideSyncTxt"))$("sideSyncTxt").textContent="v"+h.serverVersion+" · Aktif";serverApkVerCode=Number(h.apkVersionCode||0);const ok=Boolean(h.apkAvailable);const vTag=fmtVerTag(h.apkVersionName,h.apkVersionCode);const verTxt=vTag?(vTag+" · "):"";const mb=h.apkSizeBytes>0?(" · "+(h.apkSizeBytes/1048576).toFixed(2)+" MB"):"";const dt=h.apkUpdatedAtMillis>0?(" · "+new Date(h.apkUpdatedAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"";const statusTxt=ok?(verTxt+"Siap"+mb+dt):"Menunggu Build GitHub";["apkStatusBadge","dashApkBadge"].forEach(id=>{const el=$(id);if(el){el.className="badge "+(ok?"b-blue":"b-neu");el.textContent=statusTxt;}});const vq=h.apkUpdatedAtMillis>0?("?v="+h.apkUpdatedAtMillis):"";document.querySelectorAll("a[href^=\\"/download/apk\\"]").forEach(a=>{a.href="/download/apk"+vq;});const ow=String(h.otaWindowHoursWib||"15-22").replace(/[^0-9-]/g,"")||"15-22";const ghTxt=h.apkGithubRepo?("Auto-sinkron GitHub ("+h.apkGithubRepo+") cek otomatis tiap 5 menit · "):"";const otaHint=$("otaHintTxt");if(otaHint)otaHint.textContent=ghTxt+(h.otaAutoUpdateEnabled!==false?("Semua Panel IFP otomatis update saat layar terkunci pada jam "+ow+" WIB, atau langsung via tombol Update Semua Panel."):("Auto-update terjadwal nonaktif. Gunakan tombol Update Semua Panel IFP Sekarang."));} ',
   'if(tok){dashTotpRaw=tok.code||"";dashTotpRem=Number(tok.remainingSeconds||0);renderDashTotp();}',
   'if(pc&&pc.active&&pc.code){pairCodeRaw=String(pc.code);pairExpMs=Number(pc.expiresAtMillis||0);}else{pairCodeRaw="";pairExpMs=0;}renderPairCode();',
   'if(cfg){const tgOk=Boolean(cfg.telegramConfigured);const bTxt=tgOk?(cfg.botUsername?("Aktif: @"+cfg.botUsername):"Token Tersimpan"):"Belum Diatur";const tb=$("tgStatusBadge");tb.textContent=bTxt;tb.className="badge "+(tgOk?"b-blue":"b-neu");const db=$("dashBotBadge");db.textContent="Bot: "+bTxt;db.className="badge "+(tgOk?"b-blue":"b-neu");$("tgTokHint").textContent=tgOk?("Token tersimpan: "+cfg.telegramTokenPreview+(cfg.botUsername?(" (@"+cfg.botUsername+")"):"")+" — kosongkan kolom token jika hanya mengubah Chat ID."):"Status token: belum diisi.";if(!isAuto||(activeEl!==$("setAdminIds")&&activeEl!==$("setOffMin")&&activeEl!==$("setHours")&&activeEl!==$("setOtaHours"))){$("setAdminIds").value=cfg.adminChatIds||"";$("setOffAlert").checked=Boolean(cfg.offlineAlertEnabled);$("setOffMin").value=String(cfg.offlineAlertMinutes||2);$("setHours").value=cfg.schoolHoursWib||"06-17";$("setOtaAuto").checked=cfg.otaAutoUpdateEnabled!==false;$("setOtaHours").value=cfg.otaWindowHoursWib||"15-22";}}',
@@ -1541,6 +1594,7 @@ const ADMIN_HTML = [
   '$("copyGuruLinkBtn").onclick=async()=>{const u=location.origin+"/guru";try{await navigator.clipboard.writeText(u);flash("Link Portal Guru disalin: "+u);}catch{flash("Bagikan link Portal Guru: "+u);}};',
   '$("copyPortalBtn").onclick=()=>$("copyGuruLinkBtn").click();',
   '$("copyApkBtn").onclick=async()=>{const u=location.origin+"/download/apk";try{await navigator.clipboard.writeText(u);flash("Link Unduh APK disalin: "+u);}catch{flash("Link Unduh APK: "+u);}};',
+  '$("copyApkTabBtn").onclick=()=>$("copyApkBtn").click();',
   '$("copyCredsBtn").onclick=async()=>{if(!lastCredText)return;try{await navigator.clipboard.writeText(lastCredText);flash("Daftar akun guru berhasil disalin! Siap ditempel ke WhatsApp.");}catch{flash("Salin manual teks dari kotak kuning di atas.");}};',
   '$("downloadBackupBtn").onclick=async()=>{try{const r=await fetch("/api/backup",{credentials:"same-origin",headers:adminHeaders()});const blob=await r.blob();const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="backup-ifp-bkc.json";a.click();flash("File cadangan data berhasil diunduh");}catch(e){flash("Gagal mengunduh cadangan");}};',
   '$("restoreBackupBtn").onclick=async()=>{const f=$("restoreBackupFile").files&&$("restoreBackupFile").files[0];if(!f){flash("Pilih file backup-ifp-bkc.json terlebih dahulu");return;}const btn=$("restoreBackupBtn");btn.disabled=true;btn.textContent="Memulihkan...";try{const txt=await f.text();JSON.parse(txt);const r=await api("/api/restore",{method:"POST",body:txt});$("restoreBackupFile").value="";flash("Berhasil memulihkan "+r.teachersCount+" guru & "+r.classesCount+" kelas dari file backup! Otomatis tersinkron ke semua APK.");await loadAll(false);}catch(e){flash("Gagal memulihkan backup: "+e.message);}finally{btn.disabled=false;btn.textContent="Pulihkan Backup (.json)";}};',
@@ -1549,7 +1603,10 @@ const ADMIN_HTML = [
   '$("testTgBtn").onclick=async()=>{try{const r=await api("/api/settings/telegram-test",{method:"POST"});flash(r.ok?("Berhasil! Pesan tes terkirim ke "+r.sentCount+" Admin Telegram (@"+(r.botUsername||"bot")+")."):("Gagal tes Telegram: "+(r.error||"Periksa Token Bot & Chat ID Admin, pastikan sudah klik Start di bot.")));}catch(e){flash("Gagal tes Telegram: "+e.message);}};',
   '$("saveAlertBtn").onclick=async()=>{try{const offlineAlertEnabled=$("setOffAlert").checked;const offlineAlertMinutes=Number($("setOffMin").value||2);const schoolHoursWib=$("setHours").value.trim()||"06-17";const otaAutoUpdateEnabled=$("setOtaAuto").checked;const otaWindowHoursWib=$("setOtaHours").value.trim()||"15-22";await api("/api/settings",{method:"POST",body:JSON.stringify({offlineAlertEnabled,offlineAlertMinutes,schoolHoursWib,otaAutoUpdateEnabled,otaWindowHoursWib})});flash("Pengaturan notifikasi offline, jam sekolah & Auto-Update OTA tersimpan.");loadAll(false);}catch(e){flash("Gagal menyimpan pengaturan: "+e.message);}};',
   '$("saveAnnBtn").onclick=async()=>{try{const text=$("annIn").value.trim();await api("/api/announcement",{method:"POST",body:JSON.stringify({text})});flash("Pengumuman layar IFP diperbarui & tersinkron ke semua panel");loadAll(false);}catch(e){flash("Gagal menyimpan pengumuman: "+e.message);}};',
-  '$("syncGhApkBtn").onclick=async()=>{const btn=$("syncGhApkBtn");btn.disabled=true;btn.textContent="Menarik dari GitHub...";try{const r=await api("/api/apk/sync-github",{method:"POST",body:"{}"});const vTag=fmtVerTag(r.versionName,r.versionCode);const vInfo=vTag?(" "+vTag):"";const mb=r.sizeBytes>0?(" ("+(r.sizeBytes/1048576).toFixed(2)+" MB)"):"";flash(r.message||("APK"+vInfo+mb+" siap di menu Unduh APK!"));loadAll(false);}catch(e){flash("Gagal menarik APK dari GitHub: "+e.message);}finally{btn.disabled=false;btn.textContent="Tarik APK Terbaru dari GitHub";}};',
+  'async function triggerGithubApkSync(btn,idleTxt){btn.disabled=true;btn.textContent="Menarik dari GitHub...";try{const r=await api("/api/apk/sync-github",{method:"POST",body:"{}"});const vTag=fmtVerTag(r.versionName,r.versionCode);const vInfo=vTag?(" "+vTag):"";const mb=r.sizeBytes>0?(" ("+(r.sizeBytes/1048576).toFixed(2)+" MB)"):"";flash(r.message||("APK"+vInfo+mb+" siap di menu Unduh APK!"));loadAll(false);}catch(e){flash("Gagal menarik APK dari GitHub: "+e.message);}finally{btn.disabled=false;btn.textContent=idleTxt;}}',
+  '$("syncGhApkBtn").onclick=()=>triggerGithubApkSync($("syncGhApkBtn"),"Tarik APK Terbaru dari GitHub");',
+  '$("topSyncGhBtn").onclick=()=>triggerGithubApkSync($("topSyncGhBtn"),"Tarik APK GitHub");',
+  '$("dashSyncGhBtn").onclick=()=>triggerGithubApkSync($("dashSyncGhBtn"),"Tarik APK dari GitHub");',
   '$("uploadApkBtn").onclick=async()=>{const f=$("apkFileIn").files&&$("apkFileIn").files[0];if(!f){flash("Pilih file .apk terlebih dahulu");return;}const btn=$("uploadApkBtn");btn.disabled=true;btn.textContent="Mengunggah...";try{const r=await fetch("/api/apk/upload",{method:"POST",credentials:"same-origin",headers:adminHeaders("application/octet-stream"),body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal unggah APK");$("apkFileIn").value="";const vTag=fmtVerTag(d.versionName,d.versionCode);const vInfo=vTag?(" "+vTag):"";flash("APK terbaru"+vInfo+" berhasil diunggah ("+(d.sizeBytes/1048576).toFixed(2)+" MB)! Panel IFP akan otomatis update saat jam sore terkunci, atau klik Update Semua Panel Sekarang.");loadAll(false);}catch(e){flash("Gagal unggah APK: "+e.message);}finally{btn.disabled=false;btn.textContent="Unggah APK Manual";}};',
   '$("otaTriggerAllBtn").onclick=async()=>{try{const r=await api("/api/ota/trigger",{method:"POST",body:JSON.stringify({deviceId:"ALL"})});flash(r.ok?("Perintah update otomatis terkirim ke semua Panel IFP! Panel yang sedang terkunci akan mengunduh & memperbarui dirinya sendiri secara diam-diam."):("Gagal memicu update: "+(r.error||"APK belum diunggah.")));loadAll(false);}catch(e){flash("Gagal memicu update OTA: "+e.message);}};',
   '$("addClsBtn").onclick=async()=>{const name=$("clsName").value.trim();if(!name)return;const btn=$("addClsBtn");btn.disabled=true;try{await api("/api/classes",{method:"POST",body:JSON.stringify({name})});$("clsName").value="";flash("Kelas "+name+" tersimpan permanen & otomatis sinkron ke APK!");await loadAll(false);}catch(e){flash("Gagal menyimpan kelas: "+e.message);}finally{btn.disabled=false;}};',
@@ -1817,7 +1874,10 @@ const httpServer = http.createServer((req, res) => {
   if (req.method === 'GET' && (cleanPath === '/' || cleanPath === '/admin')) {
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store',
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+      'CDN-Cache-Control': 'no-store',
+      'Cloudflare-CDN-Cache-Control': 'no-store',
+      'Pragma': 'no-cache',
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
     });
@@ -1826,7 +1886,10 @@ const httpServer = http.createServer((req, res) => {
   if (req.method === 'GET' && cleanPath === '/guru') {
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store',
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+      'CDN-Cache-Control': 'no-store',
+      'Cloudflare-CDN-Cache-Control': 'no-store',
+      'Pragma': 'no-cache',
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
     });
@@ -1853,8 +1916,7 @@ const httpServer = http.createServer((req, res) => {
     return res.end('\uFEFFNama Kelas\r\nX Farmasi 1\r\nXI Keperawatan 1\r\nLab Komputer\r\n');
   }
   if (req.method === 'GET' && (cleanPath === '/download/apk' || cleanPath === '/apk')) {
-    const info = resolveApkInfo();
-    if (info.available && info.filePath) {
+    const serveLocalApk = info => {
       res.writeHead(200, {
         'Content-Type': 'application/vnd.android.package-archive',
         'Content-Disposition': 'attachment; filename="' + info.filename.replace(/[^A-Za-z0-9._-]/g, '_') + '"',
@@ -1867,6 +1929,10 @@ const httpServer = http.createServer((req, res) => {
         'ETag': '"' + info.sizeBytes + '-' + (info.updatedAtMillis || 0) + '"'
       });
       return fs.createReadStream(info.filePath).pipe(res);
+    };
+    const info = resolveApkInfo();
+    if (info.available && info.filePath) {
+      return serveLocalApk(info);
     }
     if (info.externalUrl) {
       res.writeHead(302, {
@@ -1875,8 +1941,28 @@ const httpServer = http.createServer((req, res) => {
       });
       return res.end();
     }
+    if (GITHUB_APK_REPO) {
+      syncApkFromGithub('download', false).then(() => {
+        const refreshed = resolveApkInfo();
+        if (refreshed.available && refreshed.filePath) {
+          return serveLocalApk(refreshed);
+        }
+        res.writeHead(302, {
+          Location: getGithubDirectApkUrl(),
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+        });
+        return res.end();
+      }).catch(() => {
+        res.writeHead(302, {
+          Location: getGithubDirectApkUrl(),
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+        });
+        return res.end();
+      });
+      return;
+    }
     res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
-    return res.end('<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>APK Belum Diunggah</title></head><body style="margin:0;background:#FFFCF3;color:#17120C;font-family:system-ui,sans-serif;padding:24px"><div style="max-width:460px;margin:10vh auto;background:#fff;border:1px solid #DFD1AA;border-top:4px solid #9A6000;border-bottom:3px solid #B91C22;border-radius:14px;padding:22px"><h2 style="margin:0 0 8px">File APK Belum Tersedia</h2><p style="color:#473C2E;font-size:14px;line-height:1.5">Admin IT belum mengunggah file APK ke server sekolah. Admin bisa mengunggah langsung melalui <b>Dashboard AdminLTE → File Aplikasi Android (APK)</b> atau menyalin file ke <code>/DATA/AppData/ifp-bkc/IFP-SMK-BKC-Ciawi.apk</code>.</p><div style="display:flex;gap:8px;margin-top:14px"><a href="/guru" style="flex:1;text-align:center;text-decoration:none;background:#9A6000;color:#fff;padding:10px;border-radius:8px;font-weight:700;font-size:14px">Ke Portal Guru</a><a href="/admin" style="flex:1;text-align:center;text-decoration:none;background:#1554A3;color:#fff;padding:10px;border-radius:8px;font-weight:700;font-size:14px">Ke AdminLTE</a></div></div></body></html>');
+    return res.end('<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>APK Belum Diunggah</title></head><body style="margin:0;background:#FFFCF3;color:#17120C;font-family:system-ui,sans-serif;padding:24px"><div style="max-width:460px;margin:10vh auto;background:#fff;border:1px solid #DFD1AA;border-top:4px solid #9A6000;border-bottom:3px solid #B91C22;border-radius:14px;padding:22px"><h2 style="margin:0 0 8px">File APK Belum Tersedia</h2><p style="color:#473C2E;font-size:14px;line-height:1.5">Admin IT belum mengunggah file APK ke server sekolah. Admin bisa menarik otomatis melalui menu <b>Unduh & APK → Tarik APK Terbaru dari GitHub</b>.</p><div style="display:flex;gap:8px;margin-top:14px"><a href="/guru" style="flex:1;text-align:center;text-decoration:none;background:#9A6000;color:#fff;padding:10px;border-radius:8px;font-weight:700;font-size:14px">Ke Portal Guru</a><a href="/admin" style="flex:1;text-align:center;text-decoration:none;background:#1554A3;color:#fff;padding:10px;border-radius:8px;font-weight:700;font-size:14px">Ke AdminLTE</a></div></div></body></html>');
   }
   if (req.method === 'GET' && cleanPath === '/api/health') {
     const apk = resolveApkInfo();
@@ -2821,10 +2907,10 @@ const httpServer = http.createServer((req, res) => {
 });
 const server = httpServer;
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('IFP SMK BKC Ciawi CasaOS Server listening on :' + PORT);
+  console.log('IFP SMK BKC Ciawi CasaOS Server (' + SERVER_VERSION + ') listening on :' + PORT);
   if (GITHUB_APK_AUTO_SYNC && GITHUB_APK_REPO) {
-    setTimeout(() => { syncApkFromGithub('auto', false).catch(() => {}); }, 12000).unref();
-    setInterval(() => { syncApkFromGithub('auto', false).catch(() => {}); }, 10 * 60 * 1000).unref();
+    setTimeout(() => { syncApkFromGithub('auto', false).catch(() => {}); }, 5000).unref();
+    setInterval(() => { syncApkFromGithub('auto', false).catch(() => {}); }, 5 * 60 * 1000).unref();
   }
 });
 function gracefulShutdown(sig) {
@@ -2901,11 +2987,12 @@ fi
 
 cd "${APP_DIR}"
 if docker info >/dev/null 2>&1; then
-  docker compose up -d --force-recreate
+  docker compose up -d --force-recreate || docker restart ifp-bkc
 else
-  sudo docker compose up -d --force-recreate
+  sudo docker compose up -d --force-recreate || sudo docker restart ifp-bkc
 fi
 sleep 2
+echo "[CEK] Status Server CasaOS:"
 curl -fsS http://127.0.0.1:8788/api/health && echo ""
 
 echo "=== 3/4 Mengatur Cloudflare Tunnel ifp.adminbkc.web.id ==="
