@@ -38,6 +38,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class IssuedTeacherToken(
     val teacherName: String,
@@ -346,6 +347,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
     }
 
     private val dummyTeacherIds = setOf("t_demo_siti", "t_demo_budi", "t_demo_dewi")
+    private val teacherMutationEpoch = AtomicLong(0L)
 
     fun syncAllWithServer(forceMergeLocalToServer: Boolean = false, silent: Boolean = false) {
         viewModelScope.launch {
@@ -359,7 +361,8 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         forceMergeLocalToServer: Boolean,
         silent: Boolean
     ): Boolean {
-        val cleanToken = cfg.casaOsApiToken.trim()
+        val freshCfg = repository.getCurrentConfig()
+        val cleanToken = freshCfg.casaOsApiToken.trim().ifBlank { cfg.casaOsApiToken.trim() }
         if (cleanToken.isBlank()) {
             _uiState.update {
                 it.copy(
@@ -374,24 +377,50 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         if (!silent) {
             _uiState.update { it.copy(isSyncingWithServer = true) }
         }
-        val nonDummyTeachers = cfg.teachers.filterNot { it.id in dummyTeacherIds }
+        val startEpoch = teacherMutationEpoch.get()
+        val nonDummyTeachers = freshCfg.teachers.filterNot { it.id in dummyTeacherIds }
+        val pendingTeachers = nonDummyTeachers.filter { it.id in freshCfg.pendingTeacherIds }
         val req = FullSyncRequest(
-            deviceId = cfg.deviceId,
-            roomName = cfg.roomName,
+            deviceId = freshCfg.deviceId,
+            roomName = freshCfg.roomName,
             forceMerge = forceMergeLocalToServer,
-            pushLocalClasses = cfg.classRooms,
-            pushLocalTeachers = nonDummyTeachers
+            pushLocalClasses = freshCfg.classRooms,
+            pushLocalTeachers = nonDummyTeachers,
+            pendingTeachers = pendingTeachers
         )
-        when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.fullSync(url, cleanToken, req) }) {
+        when (val res = callAdminApiWithLanFallback(freshCfg) { url -> apiClient.fullSync(url, cleanToken, req) }) {
             is ApiResult.Success -> {
                 val data = res.data
+                var finalTeachers = data.teachers
+                val confirmedIds = pendingTeachers
+                    .filter { p -> finalTeachers.any { it.id == p.id || (p.username.isNotBlank() && it.username.equals(p.username, ignoreCase = true)) } }
+                    .map { it.id }
+                    .toMutableSet()
+
+                // Compatibility fallback: if server is an older version that ignored `pendingTeachers`,
+                // push each unconfirmed local teacher individually via POST /api/teachers so none are lost.
+                val stillMissing = pendingTeachers.filterNot { it.id in confirmedIds }
+                if (stillMissing.isNotEmpty() && teacherMutationEpoch.get() == startEpoch) {
+                    stillMissing.forEach { pendingEntry ->
+                        val pushRes = callAdminApiWithLanFallback(freshCfg) { url ->
+                            apiClient.upsertTeacher(url, cleanToken, pendingEntry)
+                        }
+                        if (pushRes is ApiResult.Success) {
+                            finalTeachers = pushRes.data.teachers
+                            confirmedIds.add(pendingEntry.id)
+                        }
+                    }
+                }
+
+                val mutatedDuringSync = teacherMutationEpoch.get() != startEpoch
                 repository.applyServerSyncSnapshot(
                     totpSecret = data.totpSecret.takeIf { TotpEngine.isValidSecret(it) },
                     totpPeriodSeconds = data.totpPeriodSeconds.takeIf { it in 60..3600 },
                     botUsername = data.botUsername,
                     announcement = data.announcement,
                     classes = data.classes,
-                    teachers = data.teachers
+                    teachers = if (mutatedDuringSync) null else finalTeachers,
+                    confirmedPendingTeacherIds = if (mutatedDuringSync) emptySet() else confirmedIds
                 )
                 repository.setAdminTodoDone("todo_deploy_casaos", true)
                 if (data.botUsername.isNotBlank()) {
@@ -405,9 +434,9 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         remoteDevices = data.devices,
                         statusBanner = if (silent) it.statusBanner else {
                             if (forceMergeLocalToServer) {
-                                "Sinkron 2 arah berhasil! ${data.classes.size} kelas & ${data.teachers.size} guru kini sama di APK & Web"
+                                "Sinkron 2 arah berhasil! ${data.classes.size} kelas & ${finalTeachers.size} guru kini sama di APK & Web"
                             } else {
-                                "Tersinkron ke Web CasaOS (${data.classes.size} kelas · ${data.teachers.size} guru)"
+                                "Tersinkron ke Web CasaOS (${data.classes.size} kelas · ${finalTeachers.size} guru)"
                             }
                         }
                     )
@@ -488,9 +517,17 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertClass(url, cleanToken, cls) }
             }
         }
-        if (forceMergeLocalToServer || pairRes.data.teachers.isEmpty()) {
-            nonDummyTeachers.forEach { teacher ->
-                callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertTeacher(url, cleanToken, teacher) }
+        val startEpoch = teacherMutationEpoch.get()
+        val teachersToPush = if (forceMergeLocalToServer || pairRes.data.teachers.isEmpty()) {
+            nonDummyTeachers
+        } else {
+            nonDummyTeachers.filter { it.id in cfg.pendingTeacherIds }
+        }
+        val confirmedPendingIds = mutableSetOf<String>()
+        teachersToPush.forEach { teacher ->
+            val pushed = callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertTeacher(url, cleanToken, teacher) }
+            if (pushed is ApiResult.Success) {
+                confirmedPendingIds.add(teacher.id)
             }
         }
 
@@ -503,6 +540,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         val finalTeachers = (teachersRes as? ApiResult.Success)?.data?.teachers ?: pairRes.data.teachers
         val finalDevices = (devicesRes as? ApiResult.Success)?.data?.devices ?: _uiState.value.remoteDevices
         val finalAnn = (healthRes as? ApiResult.Success)?.data?.announcement
+        val mutatedDuringSync = teacherMutationEpoch.get() != startEpoch
 
         repository.applyServerSyncSnapshot(
             totpSecret = pairRes.data.totpSecret.takeIf { TotpEngine.isValidSecret(it) },
@@ -510,7 +548,8 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             botUsername = pairRes.data.botUsername,
             announcement = finalAnn,
             classes = finalClasses,
-            teachers = finalTeachers
+            teachers = if (mutatedDuringSync) null else finalTeachers,
+            confirmedPendingTeacherIds = if (mutatedDuringSync) emptySet() else confirmedPendingIds
         )
         repository.setAdminTodoDone("todo_deploy_casaos", true)
         _uiState.update {
@@ -645,9 +684,12 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
 
-                    // Keep local classes, teachers, devices, TOTP secret & announcement synced with CasaOS
-                    if (syncRoster) {
-                        syncAllWithServerInternal(config, forceMergeLocalToServer = false, silent = true)
+                    // Keep local classes, teachers, devices, TOTP secret & announcement synced with CasaOS.
+                    // Always reload fresh config from DataStore (never pass stale snapshot from before fetchDeviceStatus)
+                    // and flush immediately if any locally created teachers are awaiting upload.
+                    val latestCfg = repository.getCurrentConfig()
+                    if (syncRoster || latestCfg.pendingTeacherIds.isNotEmpty()) {
+                        syncAllWithServerInternal(latestCfg, forceMergeLocalToServer = false, silent = true)
                     }
                 }
                 is ApiResult.HttpError -> {
@@ -1071,23 +1113,32 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     expiresAtMillis = 0L
                 )
             }
-            val count = repository.upsertTeachersBulk(entries)
+            teacherMutationEpoch.incrementAndGet()
+            val count = repository.upsertTeachersBulk(entries, markPending = true)
             val cfg = repository.getCurrentConfig()
             var synced = 0
+            val confirmedIds = mutableSetOf<String>()
             var authErrorCode: Int? = null
             if (cfg.casaOsApiToken.isNotBlank()) {
                 entries.forEach { entry ->
                     when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertTeacher(url, cfg.casaOsApiToken, entry) }) {
-                        is ApiResult.Success -> synced++
+                        is ApiResult.Success -> {
+                            synced++
+                            confirmedIds.add(entry.id)
+                        }
                         is ApiResult.HttpError -> authErrorCode = res.code
                         is ApiResult.NetworkError -> Unit
                     }
                 }
+                if (confirmedIds.isNotEmpty()) {
+                    repository.clearPendingTeacherIds(confirmedIds)
+                }
             }
             val note = when {
-                cfg.casaOsApiToken.isBlank() -> " (lokal · isi API Token agar sinkron ke Web)"
-                authErrorCode != null -> " (gagal kirim ke Web: HTTP $authErrorCode)"
-                else -> " · $synced tersinkron ke Web CasaOS"
+                cfg.casaOsApiToken.isBlank() -> " (tersimpan di APK · isi API Token agar otomatis terkirim ke Web)"
+                authErrorCode != null -> " (tersimpan di APK · gagal kirim ke Web HTTP $authErrorCode, cek API Token)"
+                synced < entries.size -> " · $synced/${entries.size} terkirim ke Web (sisanya otomatis disinkron saat online)"
+                else -> " · $synced tersinkron permanen ke Web CasaOS"
             }
             _uiState.update {
                 it.copy(
@@ -1331,6 +1382,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
 
     fun cleanDummyTeachersQuick() {
         viewModelScope.launch {
+            teacherMutationEpoch.incrementAndGet()
             val removedIds = repository.removeDummyTeachers()
             val cfg = repository.getCurrentConfig()
             if (removedIds.isNotEmpty() && cfg.casaOsApiToken.isNotBlank()) {
@@ -2069,24 +2121,27 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 active = true,
                 expiresAtMillis = expiresAt
             )
-            repository.upsertTeacher(entry)
+            teacherMutationEpoch.incrementAndGet()
+            repository.upsertTeacher(entry, markPending = true)
             val cfg = repository.getCurrentConfig()
+            var syncedToWeb = false
             val syncNote = if (cfg.casaOsApiToken.isBlank()) {
-                _uiState.update { it.copy(syncErrorMessage = "API Token Sekolah belum diisi · Guru baru belum terkirim ke Web.") }
-                "Tersimpan lokal (API Token belum diisi)"
+                _uiState.update { it.copy(syncErrorMessage = "API Token Sekolah belum diisi · Guru baru tersimpan di APK dan akan otomatis terkirim ke Web setelah dihubungkan.") }
+                "Tersimpan di APK (BELUM masuk ke Web · API Token belum diisi)"
             } else {
                 when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertTeacher(url, cfg.casaOsApiToken, entry) }) {
                     is ApiResult.Success -> {
-                        repository.replaceTeachersCache(res.data.teachers)
+                        syncedToWeb = true
+                        repository.replaceTeachersCache(res.data.teachers, confirmedPendingIds = setOf(entry.id))
                         _uiState.update { it.copy(connectionState = ConnectionState.ONLINE, syncErrorMessage = null) }
-                        "Tersinkron ke Web CasaOS"
+                        "Tersinkron permanen ke Web CasaOS"
                     }
                     is ApiResult.HttpError -> {
                         val msg = "API Token ditolak (HTTP ${res.code})"
                         _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE, syncErrorMessage = msg) }
-                        "Tersimpan lokal ($msg)"
+                        "Tersimpan di APK (BELUM masuk ke Web · $msg)"
                     }
-                    is ApiResult.NetworkError -> "Tersimpan lokal (CasaOS offline)"
+                    is ApiResult.NetworkError -> "Tersimpan di APK (menunggu koneksi · otomatis kirim ke Web saat online)"
                 }
             }
             val expLabel = if (guestMinutes > 0) {
@@ -2104,7 +2159,11 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         rawSixDigitToken = rawToken,
                         expiresLabel = expLabel
                     ),
-                    statusBanner = "Akun & token dibuat untuk $cleanName (@$cleanUsername)"
+                    statusBanner = if (syncedToWeb) {
+                        "Akun & token dibuat & tersimpan ke Web untuk $cleanName (@$cleanUsername)"
+                    } else {
+                        "Akun $cleanName (@$cleanUsername) tersimpan di APK · $syncNote"
+                    }
                 )
             }
         }
@@ -2138,18 +2197,19 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 tokenHash = hashed.hashHex,
                 active = true
             )
-            repository.upsertTeacher(updated)
+            teacherMutationEpoch.incrementAndGet()
+            repository.upsertTeacher(updated, markPending = true)
             val cfg = repository.getCurrentConfig()
             val syncNote = if (cfg.casaOsApiToken.isBlank()) {
-                "Tersimpan lokal (API Token belum diisi)"
+                "Tersimpan di APK (API Token belum diisi)"
             } else {
                 when (val res = callAdminApiWithLanFallback(cfg) { url -> apiClient.upsertTeacher(url, cfg.casaOsApiToken, updated) }) {
                     is ApiResult.Success -> {
-                        repository.replaceTeachersCache(res.data.teachers)
+                        repository.replaceTeachersCache(res.data.teachers, confirmedPendingIds = setOf(updated.id))
                         "Tersinkron ke Web CasaOS"
                     }
-                    is ApiResult.HttpError -> "Tersimpan lokal (HTTP ${res.code}, cek API Token)"
-                    is ApiResult.NetworkError -> "Tersimpan lokal (CasaOS offline)"
+                    is ApiResult.HttpError -> "Tersimpan di APK (HTTP ${res.code}, cek API Token)"
+                    is ApiResult.NetworkError -> "Tersimpan di APK (otomatis kirim ke Web saat online)"
                 }
             }
             _uiState.update {
@@ -2160,7 +2220,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         rawSixDigitToken = rawToken,
                         expiresLabel = "Password/token direset · $syncNote"
                     ),
-                    statusBanner = "Token ${teacher.name} berhasil diganti"
+                    statusBanner = "Token ${teacher.name} berhasil diganti · $syncNote"
                 )
             }
         }
@@ -2168,6 +2228,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteTeacher(teacher: TeacherEntry) {
         viewModelScope.launch {
+            teacherMutationEpoch.incrementAndGet()
             repository.removeTeacher(teacher.id)
             val cfg = repository.getCurrentConfig()
             val note = if (cfg.casaOsApiToken.isNotBlank()) {

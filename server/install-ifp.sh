@@ -104,24 +104,47 @@ let state = {
     otaWindowHoursWib: '15-22'
   }
 };
+const DATA_BAK_FILE = DATA_FILE + '.bak';
+let saveSeq = 0;
+let lastHeartbeatSaveMs = 0;
+function loadStateFromFile(fp) {
+  if (!fs.existsSync(fp)) return false;
+  const raw = fs.readFileSync(fp, 'utf8');
+  if (!raw || !raw.trim()) return false;
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object') return false;
+  state.devices = parsed.devices && typeof parsed.devices === 'object' ? parsed.devices : {};
+  state.teachers = Array.isArray(parsed.teachers) ? parsed.teachers : [];
+  state.classes = Array.isArray(parsed.classes) ? parsed.classes : [];
+  state.supportMessages = Array.isArray(parsed.supportMessages) ? parsed.supportMessages.slice(-200) : [];
+  if (typeof parsed.announcement === 'string' && parsed.announcement.trim()) state.announcement = parsed.announcement.trim();
+  if (typeof parsed.offlineAlertEnabled === 'boolean') state.offlineAlertEnabled = parsed.offlineAlertEnabled;
+  if (Number(parsed.otaTriggerId) > 0) state.otaTriggerId = Math.floor(Number(parsed.otaTriggerId));
+  if (parsed.settings && typeof parsed.settings === 'object') {
+    if (typeof parsed.settings.telegramBotToken === 'string') state.settings.telegramBotToken = parsed.settings.telegramBotToken.trim();
+    if (typeof parsed.settings.adminChatIds === 'string') state.settings.adminChatIds = parsed.settings.adminChatIds.trim();
+    if (Number(parsed.settings.offlineAlertMinutes) >= 1) state.settings.offlineAlertMinutes = Math.max(1, Math.min(120, Number(parsed.settings.offlineAlertMinutes)));
+    if (typeof parsed.settings.schoolHoursWib === 'string' && parsed.settings.schoolHoursWib.trim()) state.settings.schoolHoursWib = parsed.settings.schoolHoursWib.trim();
+    if (typeof parsed.settings.otaAutoUpdateEnabled === 'boolean') state.settings.otaAutoUpdateEnabled = parsed.settings.otaAutoUpdateEnabled;
+    if (typeof parsed.settings.otaWindowHoursWib === 'string' && parsed.settings.otaWindowHoursWib.trim()) state.settings.otaWindowHoursWib = parsed.settings.otaWindowHoursWib.trim();
+  }
+  return true;
+}
 try {
   fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-  if (fs.existsSync(DATA_FILE)) {
-    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    state.devices = parsed.devices || {};
-    state.teachers = Array.isArray(parsed.teachers) ? parsed.teachers : [];
-    state.classes = Array.isArray(parsed.classes) ? parsed.classes : [];
-    state.supportMessages = Array.isArray(parsed.supportMessages) ? parsed.supportMessages.slice(-200) : [];
-    if (typeof parsed.announcement === 'string' && parsed.announcement.trim()) state.announcement = parsed.announcement.trim();
-    if (typeof parsed.offlineAlertEnabled === 'boolean') state.offlineAlertEnabled = parsed.offlineAlertEnabled;
-    if (Number(parsed.otaTriggerId) > 0) state.otaTriggerId = Math.floor(Number(parsed.otaTriggerId));
-    if (parsed.settings && typeof parsed.settings === 'object') {
-      if (typeof parsed.settings.telegramBotToken === 'string') state.settings.telegramBotToken = parsed.settings.telegramBotToken.trim();
-      if (typeof parsed.settings.adminChatIds === 'string') state.settings.adminChatIds = parsed.settings.adminChatIds.trim();
-      if (Number(parsed.settings.offlineAlertMinutes) >= 1) state.settings.offlineAlertMinutes = Math.max(1, Math.min(120, Number(parsed.settings.offlineAlertMinutes)));
-      if (typeof parsed.settings.schoolHoursWib === 'string' && parsed.settings.schoolHoursWib.trim()) state.settings.schoolHoursWib = parsed.settings.schoolHoursWib.trim();
-      if (typeof parsed.settings.otaAutoUpdateEnabled === 'boolean') state.settings.otaAutoUpdateEnabled = parsed.settings.otaAutoUpdateEnabled;
-      if (typeof parsed.settings.otaWindowHoursWib === 'string' && parsed.settings.otaWindowHoursWib.trim()) state.settings.otaWindowHoursWib = parsed.settings.otaWindowHoursWib.trim();
+  let loaded = false;
+  try {
+    loaded = loadStateFromFile(DATA_FILE);
+  } catch (e) {
+    console.error('[WARN] data.json rusak saat dibaca, mencoba pemulihan dari cadangan (.bak):', e.message);
+    try { fs.copyFileSync(DATA_FILE, DATA_FILE + '.corrupt.' + Date.now()); } catch {}
+  }
+  if (!loaded && fs.existsSync(DATA_BAK_FILE)) {
+    try {
+      loaded = loadStateFromFile(DATA_BAK_FILE);
+      if (loaded) console.log('[OK] Data berhasil dipulihkan dari ' + DATA_BAK_FILE + ' (' + state.teachers.length + ' guru, ' + state.classes.length + ' kelas).');
+    } catch (e2) {
+      console.error('[ERR] Cadangan .bak juga gagal dibaca:', e2.message);
     }
   }
 } catch (e) { console.error('Load error:', e.message); }
@@ -152,9 +175,42 @@ function slugClassId(name) {
 function slugUsername(name) {
   return String(name || 'guru').trim().toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 24) || 'guru';
 }
+function ensureUniqueUsername(base, excludeId) {
+  const clean = String(base || 'guru').trim().toLowerCase().replace(/[^a-z0-9_.]/g, '').slice(0, 24) || 'guru';
+  const taken = u => state.teachers.some(t => t.id !== excludeId && String(t.username || '').toLowerCase() === u);
+  if (!taken(clean)) return clean;
+  for (let n = 2; n <= 999; n++) {
+    const suffix = String(n);
+    const cand = clean.slice(0, Math.max(1, 24 - suffix.length)) + suffix;
+    if (!taken(cand)) return cand;
+  }
+  return clean.slice(0, 18) + crypto.randomBytes(2).toString('hex');
+}
 
 function saveState() {
-  try { fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2)); } catch {}
+  const payload = JSON.stringify(state, null, 2);
+  const tmpFile = DATA_FILE + '.tmp.' + process.pid + '.' + (++saveSeq);
+  try {
+    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+    const fd = fs.openSync(tmpFile, 'w', 0o644);
+    try {
+      fs.writeSync(fd, payload, 0, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      if (fs.existsSync(DATA_FILE) && fs.statSync(DATA_FILE).size > 2) {
+        fs.copyFileSync(DATA_FILE, DATA_BAK_FILE);
+      }
+    } catch {}
+    fs.renameSync(tmpFile, DATA_FILE);
+    return true;
+  } catch (e) {
+    console.error('[CRITICAL] saveState gagal menulis ke ' + DATA_FILE + ':', e.message);
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
+    return false;
+  }
 }
 
 function safeEqualStr(a, b) {
@@ -488,21 +544,25 @@ async function handleTelegramMessage(msg) {
     return tgApi('sendMessage', { chat_id: chatId, text: '🔒 Semua panel IFP berhasil dikunci.' });
   }
   if (cmd === '/tambah_guru' && parts.length >= 2) {
-    const name = parts.slice(1).join(' ');
-    const username = slugUsername(name);
+    const name = parts.slice(1).join(' ').trim();
+    const id = 't_' + crypto.randomBytes(4).toString('hex');
+    const username = ensureUniqueUsername(slugUsername(name), id);
     const rawToken = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     const salt = crypto.randomBytes(12).toString('hex');
-    const entry = { id: 't_' + crypto.randomBytes(4).toString('hex'), name, username, telegramUserId: '', tokenSalt: salt, tokenHash: hashTeacherToken(salt, rawToken), active: true, expiresAtMillis: 0 };
-    state.teachers.unshift(entry); saveState();
-    return tgApi('sendMessage', { chat_id: chatId, text: '✅ Guru ditambahkan: ' + name + '\nUsername: ' + username + '\nPassword/Token: ' + rawToken + '\n(Guru langsung bisa login di APK)' });
+    const entry = { id, name, username, telegramUserId: '', tokenSalt: salt, tokenHash: hashTeacherToken(salt, rawToken), active: true, expiresAtMillis: 0 };
+    state.teachers.unshift(entry);
+    if (!saveState()) return tgApi('sendMessage', { chat_id: chatId, text: '❌ Gagal menyimpan guru ke penyimpanan server (data.json).' });
+    return tgApi('sendMessage', { chat_id: chatId, text: '✅ Guru ditambahkan: ' + name + '\nUsername: ' + username + '\nPassword/Token: ' + rawToken + '\n(Guru langsung bisa login di APK & Portal Web Guru)' });
   }
   if (cmd === '/tamu') {
     const mins = Math.max(15, Number(parts[1] || 120));
     const rawToken = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     const salt = crypto.randomBytes(12).toString('hex');
-    const username = 'tamu' + rawToken.slice(-3);
-    const entry = { id: 'g_' + crypto.randomBytes(4).toString('hex'), name: 'Guru Tamu', username, telegramUserId: '', tokenSalt: salt, tokenHash: hashTeacherToken(salt, rawToken), active: true, expiresAtMillis: Date.now() + mins * 60000 };
-    state.teachers.unshift(entry); saveState();
+    const id = 'g_' + crypto.randomBytes(4).toString('hex');
+    const username = ensureUniqueUsername('tamu' + rawToken.slice(-3), id);
+    const entry = { id, name: 'Guru Tamu', username, telegramUserId: '', tokenSalt: salt, tokenHash: hashTeacherToken(salt, rawToken), active: true, expiresAtMillis: Date.now() + mins * 60000 };
+    state.teachers.unshift(entry);
+    if (!saveState()) return tgApi('sendMessage', { chat_id: chatId, text: '❌ Gagal menyimpan akun tamu ke penyimpanan server (data.json).' });
     return tgApi('sendMessage', { chat_id: chatId, text: '🎟 Akun Tamu (' + mins + ' menit):\nUsername: ' + username + '\nToken: ' + rawToken });
   }
   if (cmd === '/tambah_kelas' && parts.length >= 2) {
@@ -1162,7 +1222,7 @@ const ADMIN_HTML = [
   '$("toggleSetTgBtn").onclick=()=>{const i=$("setTgTok");const show=i.type==="password";i.type=show?"text":"password";$("toggleSetTgBtn").textContent=show?"Tutup":"Lihat";};',
   'function flash(m){const e=$("flash");e.textContent=m;e.classList.remove("hide");setTimeout(()=>e.classList.add("hide"),7000);}',
   'function adminHeaders(ct){const h={"X-Requested-With":"ifp-admin"};if(ct)h["Content-Type"]=ct;if(apiToken)h["Authorization"]="Bearer "+apiToken;return h;}',
-  'async function api(p,opt){const o=Object.assign({credentials:"same-origin",headers:adminHeaders("application/json")},opt||{});if(opt&&opt.headers)o.headers=Object.assign(adminHeaders("application/json"),opt.headers);const r=await fetch(p,o);if(r.status===401||r.status===403)throw new Error("Sesi Admin berakhir atau token salah");return r.json();}',
+  'async function api(p,opt){const o=Object.assign({credentials:"same-origin",headers:adminHeaders("application/json")},opt||{});if(opt&&opt.headers)o.headers=Object.assign(adminHeaders("application/json"),opt.headers);const r=await fetch(p,o);let d={};try{d=await r.json();}catch{}if(r.status===401||r.status===403)throw new Error((d&&d.error==="csrf_check_failed")?"Pemeriksaan keamanan browser ditolak — muat ulang halaman lalu coba lagi.":"Sesi Admin berakhir atau token salah — silakan muat ulang & masuk kembali.");if(!r.ok)throw new Error((d&&d.error)||("Server menolak permintaan (HTTP "+r.status+")"));return d;}',
   'function cell(tr,txt){const td=document.createElement("td");td.textContent=txt;tr.appendChild(td);return td;}',
   'function mkBadge(txt,cls){const s=document.createElement("span");s.className="badge "+cls;s.textContent=txt;return s;}',
   'function mkBtn(txt,cls,fn){const b=document.createElement("button");b.className="btn "+cls;b.textContent=txt;b.onclick=fn;return b;}',
@@ -1207,32 +1267,32 @@ const ADMIN_HTML = [
   '$("tokIn").addEventListener("keydown",e=>{if(e.key==="Enter")$("loginBtn").click();});',
   '$("logoutBtn").onclick=doLogout;$("sideLogoutBtn").onclick=doLogout;',
   '$("refreshBtn").onclick=()=>loadAll(false);',
-  '$("genPairCodeBtn").onclick=async()=>{const r=await api("/api/pairing/code",{method:"POST",body:"{}"});if(r&&r.code){pairCodeRaw=String(r.code);pairExpMs=Number(r.expiresAtMillis||0);renderPairCode();flash("Kode Pairing 6 digit dibuat: "+pairCodeRaw+" (berlaku 10 menit). Ketik di APK Panel IFP kelas!");}};',
+  '$("genPairCodeBtn").onclick=async()=>{try{const r=await api("/api/pairing/code",{method:"POST",body:"{}"});if(r&&r.code){pairCodeRaw=String(r.code);pairExpMs=Number(r.expiresAtMillis||0);renderPairCode();flash("Kode Pairing 6 digit dibuat: "+pairCodeRaw+" (berlaku 10 menit). Ketik di APK Panel IFP kelas!");}}catch(e){flash("Gagal membuat kode pairing: "+e.message);}};',
   '$("copyPairCodeBtn").onclick=async()=>{if(!pairCodeRaw)return;try{await navigator.clipboard.writeText(pairCodeRaw);flash("Kode Pairing disalin: "+pairCodeRaw);}catch{flash("Kode Pairing: "+pairCodeRaw);}};',
-  '$("revokePairCodeBtn").onclick=async()=>{await api("/api/pairing/code",{method:"POST",body:JSON.stringify({revoke:true})});pairCodeRaw="";pairExpMs=0;renderPairCode();flash("Kode Pairing dibatalkan.");};',
-  '$("dashEmBtn").onclick=async()=>{const mins=emDurMin||120;const label=mins<60?("Darurat "+mins+"m"):(mins===60?"Darurat 1 Jam":(mins<1440?("Darurat "+(mins/60)+" Jam"):("Darurat "+(mins/1440)+" Hari")));const suffix=String(Math.floor(100+Math.random()*900));const username="darurat"+suffix;const expiresAtMillis=Date.now()+mins*60000;const r=await api("/api/teachers",{method:"POST",body:JSON.stringify({name:label,username,expiresAtMillis})});dashEmText="Token Darurat IFP SMK BKC Ciawi\\n"+label+" | Username: "+username+"\\nToken 6 digit: "+(r.generatedToken||"");$("dashEmTxt").textContent=dashEmText;$("dashEmBox").classList.remove("hide");flash("Token darurat dibuat & langsung sinkron ke semua APK IFP!");loadAll(false);};',
+  '$("revokePairCodeBtn").onclick=async()=>{try{await api("/api/pairing/code",{method:"POST",body:JSON.stringify({revoke:true})});pairCodeRaw="";pairExpMs=0;renderPairCode();flash("Kode Pairing dibatalkan.");}catch(e){flash("Gagal membatalkan kode: "+e.message);}};',
+  '$("dashEmBtn").onclick=async()=>{const btn=$("dashEmBtn");btn.disabled=true;try{const mins=emDurMin||120;const label=mins<60?("Darurat "+mins+"m"):(mins===60?"Darurat 1 Jam":(mins<1440?("Darurat "+(mins/60)+" Jam"):("Darurat "+(mins/1440)+" Hari")));const suffix=String(Math.floor(100+Math.random()*900));const username="darurat"+suffix;const expiresAtMillis=Date.now()+mins*60000;const r=await api("/api/teachers",{method:"POST",body:JSON.stringify({name:label,username,expiresAtMillis})});if(!r||!r.teacher)throw new Error("Server tidak mengonfirmasi penyimpanan token darurat.");dashEmText="Token Darurat IFP SMK BKC Ciawi\\n"+r.teacher.name+" | Username: "+r.teacher.username+"\\nToken 6 digit: "+(r.generatedToken||"");$("dashEmTxt").textContent=dashEmText;$("dashEmBox").classList.remove("hide");flash("Token darurat dibuat & tersimpan permanen di server!");await loadAll(false);}catch(e){flash("Gagal membuat token darurat: "+e.message);}finally{btn.disabled=false;}};',
   '$("copyDashEmBtn").onclick=async()=>{if(!dashEmText)return;try{await navigator.clipboard.writeText(dashEmText);flash("Token darurat disalin!");}catch{flash("Salin manual dari kotak kuning.");}};',
   '$("closeDashEmBtn").onclick=()=>$("dashEmBox").classList.add("hide");',
-  '$("dashLockAllBtn").onclick=async()=>{const r=await api("/api/devices/lock-all",{method:"POST",body:JSON.stringify({reason:"web_lock_all"})});flash("Semua panel dikunci ("+(r.lockedCount||0)+" panel)");loadAll(false);};',
+  '$("dashLockAllBtn").onclick=async()=>{try{const r=await api("/api/devices/lock-all",{method:"POST",body:JSON.stringify({reason:"web_lock_all"})});flash("Semua panel dikunci ("+(r.lockedCount||0)+" panel)");loadAll(false);}catch(e){flash("Gagal mengunci semua panel: "+e.message);}};',
   '$("lockAllBtn").onclick=()=>$("dashLockAllBtn").click();',
   '$("copyGuruLinkBtn").onclick=async()=>{const u=location.origin+"/guru";try{await navigator.clipboard.writeText(u);flash("Link Portal Guru disalin: "+u);}catch{flash("Bagikan link Portal Guru: "+u);}};',
   '$("copyPortalBtn").onclick=()=>$("copyGuruLinkBtn").click();',
   '$("copyApkBtn").onclick=async()=>{const u=location.origin+"/download/apk";try{await navigator.clipboard.writeText(u);flash("Link Unduh APK disalin: "+u);}catch{flash("Link Unduh APK: "+u);}};',
   '$("copyCredsBtn").onclick=async()=>{if(!lastCredText)return;try{await navigator.clipboard.writeText(lastCredText);flash("Daftar akun guru berhasil disalin! Siap ditempel ke WhatsApp.");}catch{flash("Salin manual teks dari kotak kuning di atas.");}};',
   '$("downloadBackupBtn").onclick=async()=>{try{const r=await fetch("/api/backup",{credentials:"same-origin",headers:adminHeaders()});const blob=await r.blob();const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="backup-ifp-bkc.json";a.click();flash("File cadangan data berhasil diunduh");}catch(e){flash("Gagal mengunduh cadangan");}};',
-  '$("saveTgBtn").onclick=async()=>{const telegramBotToken=$("setTgTok").value.trim();const adminChatIds=$("setAdminIds").value.trim();const payload={adminChatIds};if(telegramBotToken)payload.telegramBotToken=telegramBotToken;const r=await api("/api/settings",{method:"POST",body:JSON.stringify(payload)});$("setTgTok").value="";flash(r.botUsername?("Bot Telegram aktif: @"+r.botUsername+"! Coba tekan Tes Kirim Telegram."):(r.telegramError?("Tersimpan, tetapi cek token: "+r.telegramError):"Pengaturan Bot Telegram tersimpan."));loadAll(false);};',
-  '$("clearTgBtn").onclick=async()=>{await api("/api/settings",{method:"POST",body:JSON.stringify({clearTelegramToken:true})});$("setTgTok").value="";flash("Token Bot Telegram dihapus / dinonaktifkan.");loadAll(false);};',
-  '$("testTgBtn").onclick=async()=>{const r=await api("/api/settings/telegram-test",{method:"POST"});flash(r.ok?("Berhasil! Pesan tes terkirim ke "+r.sentCount+" Admin Telegram (@"+(r.botUsername||"bot")+")."):("Gagal tes Telegram: "+(r.error||"Periksa Token Bot & Chat ID Admin, pastikan sudah klik Start di bot.")));};',
-  '$("saveAlertBtn").onclick=async()=>{const offlineAlertEnabled=$("setOffAlert").checked;const offlineAlertMinutes=Number($("setOffMin").value||2);const schoolHoursWib=$("setHours").value.trim()||"06-17";const otaAutoUpdateEnabled=$("setOtaAuto").checked;const otaWindowHoursWib=$("setOtaHours").value.trim()||"15-22";await api("/api/settings",{method:"POST",body:JSON.stringify({offlineAlertEnabled,offlineAlertMinutes,schoolHoursWib,otaAutoUpdateEnabled,otaWindowHoursWib})});flash("Pengaturan notifikasi offline, jam sekolah & Auto-Update OTA tersimpan.");loadAll(false);};',
-  '$("saveAnnBtn").onclick=async()=>{const text=$("annIn").value.trim();await api("/api/announcement",{method:"POST",body:JSON.stringify({text})});flash("Pengumuman layar IFP diperbarui & tersinkron ke semua panel");loadAll(false);};',
+  '$("saveTgBtn").onclick=async()=>{try{const telegramBotToken=$("setTgTok").value.trim();const adminChatIds=$("setAdminIds").value.trim();const payload={adminChatIds};if(telegramBotToken)payload.telegramBotToken=telegramBotToken;const r=await api("/api/settings",{method:"POST",body:JSON.stringify(payload)});$("setTgTok").value="";flash(r.botUsername?("Bot Telegram aktif: @"+r.botUsername+"! Coba tekan Tes Kirim Telegram."):(r.telegramError?("Tersimpan, tetapi cek token: "+r.telegramError):"Pengaturan Bot Telegram tersimpan."));loadAll(false);}catch(e){flash("Gagal menyimpan Bot Telegram: "+e.message);}};',
+  '$("clearTgBtn").onclick=async()=>{try{await api("/api/settings",{method:"POST",body:JSON.stringify({clearTelegramToken:true})});$("setTgTok").value="";flash("Token Bot Telegram dihapus / dinonaktifkan.");loadAll(false);}catch(e){flash("Gagal menonaktifkan Bot: "+e.message);}};',
+  '$("testTgBtn").onclick=async()=>{try{const r=await api("/api/settings/telegram-test",{method:"POST"});flash(r.ok?("Berhasil! Pesan tes terkirim ke "+r.sentCount+" Admin Telegram (@"+(r.botUsername||"bot")+")."):("Gagal tes Telegram: "+(r.error||"Periksa Token Bot & Chat ID Admin, pastikan sudah klik Start di bot.")));}catch(e){flash("Gagal tes Telegram: "+e.message);}};',
+  '$("saveAlertBtn").onclick=async()=>{try{const offlineAlertEnabled=$("setOffAlert").checked;const offlineAlertMinutes=Number($("setOffMin").value||2);const schoolHoursWib=$("setHours").value.trim()||"06-17";const otaAutoUpdateEnabled=$("setOtaAuto").checked;const otaWindowHoursWib=$("setOtaHours").value.trim()||"15-22";await api("/api/settings",{method:"POST",body:JSON.stringify({offlineAlertEnabled,offlineAlertMinutes,schoolHoursWib,otaAutoUpdateEnabled,otaWindowHoursWib})});flash("Pengaturan notifikasi offline, jam sekolah & Auto-Update OTA tersimpan.");loadAll(false);}catch(e){flash("Gagal menyimpan pengaturan: "+e.message);}};',
+  '$("saveAnnBtn").onclick=async()=>{try{const text=$("annIn").value.trim();await api("/api/announcement",{method:"POST",body:JSON.stringify({text})});flash("Pengumuman layar IFP diperbarui & tersinkron ke semua panel");loadAll(false);}catch(e){flash("Gagal menyimpan pengumuman: "+e.message);}};',
   '$("uploadApkBtn").onclick=async()=>{const f=$("apkFileIn").files&&$("apkFileIn").files[0];if(!f){flash("Pilih file .apk terlebih dahulu");return;}const btn=$("uploadApkBtn");btn.disabled=true;btn.textContent="Mengunggah...";try{const r=await fetch("/api/apk/upload",{method:"POST",credentials:"same-origin",headers:adminHeaders("application/octet-stream"),body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal unggah APK");$("apkFileIn").value="";const vInfo=d.versionCode>0?(" v"+(d.versionName||"1.0")+" (Build "+d.versionCode+")"):"";flash("APK terbaru"+vInfo+" berhasil diunggah ("+(d.sizeBytes/1048576).toFixed(2)+" MB)! Panel IFP akan otomatis update saat jam sore terkunci, atau klik Update Semua Panel Sekarang.");loadAll(false);}catch(e){flash("Gagal unggah APK: "+e.message);}finally{btn.disabled=false;btn.textContent="Unggah APK ke Server";}};',
-  '$("otaTriggerAllBtn").onclick=async()=>{const r=await api("/api/ota/trigger",{method:"POST",body:JSON.stringify({deviceId:"ALL"})});flash(r.ok?("Perintah update otomatis terkirim ke semua Panel IFP! Panel yang sedang terkunci akan mengunduh & memperbarui dirinya sendiri secara diam-diam."):("Gagal memicu update: "+(r.error||"APK belum diunggah.")));loadAll(false);};',
-  '$("addClsBtn").onclick=async()=>{const name=$("clsName").value.trim();if(!name)return;await api("/api/classes",{method:"POST",body:JSON.stringify({name})});$("clsName").value="";flash("Kelas "+name+" tersimpan & otomatis sinkron ke APK!");loadAll(false);};',
+  '$("otaTriggerAllBtn").onclick=async()=>{try{const r=await api("/api/ota/trigger",{method:"POST",body:JSON.stringify({deviceId:"ALL"})});flash(r.ok?("Perintah update otomatis terkirim ke semua Panel IFP! Panel yang sedang terkunci akan mengunduh & memperbarui dirinya sendiri secara diam-diam."):("Gagal memicu update: "+(r.error||"APK belum diunggah.")));loadAll(false);}catch(e){flash("Gagal memicu update OTA: "+e.message);}};',
+  '$("addClsBtn").onclick=async()=>{const name=$("clsName").value.trim();if(!name)return;const btn=$("addClsBtn");btn.disabled=true;try{await api("/api/classes",{method:"POST",body:JSON.stringify({name})});$("clsName").value="";flash("Kelas "+name+" tersimpan permanen & otomatis sinkron ke APK!");await loadAll(false);}catch(e){flash("Gagal menyimpan kelas: "+e.message);}finally{btn.disabled=false;}};',
   '$("clsName").addEventListener("keydown",e=>{if(e.key==="Enter")$("addClsBtn").click();});',
   '$("importClsBtn").onclick=async()=>{const f=$("clsImportFile").files&&$("clsImportFile").files[0];if(!f){flash("Pilih file Excel (.xlsx) atau .csv kelas terlebih dahulu");return;}const btn=$("importClsBtn");btn.disabled=true;btn.textContent="Mengimpor...";try{const r=await fetch("/api/classes/import",{method:"POST",credentials:"same-origin",headers:adminHeaders("application/octet-stream"),body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal import kelas");$("clsImportFile").value="";flash("Berhasil mengimpor "+d.importedCount+" kelas dari file! Otomatis sinkron ke APK.");loadAll(false);}catch(e){flash("Gagal import kelas: "+e.message);}finally{btn.disabled=false;btn.textContent="Import Excel Kelas (.xlsx / .csv)";}};',
   '$("importTBtn").onclick=async()=>{const f=$("tImportFile").files&&$("tImportFile").files[0];if(!f){flash("Pilih file Excel (.xlsx) atau .csv daftar guru terlebih dahulu");return;}const btn=$("importTBtn");btn.disabled=true;btn.textContent="Mengimpor...";try{const r=await fetch("/api/teachers/import",{method:"POST",credentials:"same-origin",headers:adminHeaders("application/octet-stream"),body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal import guru");$("tImportFile").value="";showCreds(d.created||[]);flash("Berhasil mengimpor "+d.importedCount+" guru! Lihat daftar Username & Token di kotak kuning.");loadAll(false);}catch(e){flash("Gagal import guru: "+e.message);}finally{btn.disabled=false;btn.textContent="Import Excel Guru (.xlsx / .csv)";}};',
-  '$("addTBtn").onclick=async()=>{const mins=Number($("tDur").value||0);const name=$("tName").value.trim()||(mins>0?"Token Darurat ("+mins+"m)":"");if(!name)return;const username=$("tUser").value.trim().replace(/^@/,"");const rawToken=$("tTok").value.replace(/\\D/g,"").slice(0,6);const telegramUserId=$("tTg").value.replace(/\\D/g,"");const expiresAtMillis=mins>0?(Date.now()+mins*60000):0;const r=await api("/api/teachers",{method:"POST",body:JSON.stringify({name,username,rawToken,telegramUserId,expiresAtMillis})});const u=(r.teachers&&r.teachers[0]&&r.teachers[0].username)||username||"";$("tName").value="";$("tUser").value="";$("tTok").value="";$("tTg").value="";$("tDur").value="0";showCreds([{name,username:u,token:r.generatedToken||rawToken}]);flash("Tersimpan & sinkron ke APK: "+name+(u?" (@"+u+")":"")+(r.generatedToken?" · Token: "+r.generatedToken:""));loadAll(false);};',
-  '$("supSendBtn").onclick=async()=>{const teacherUsername=$("supUser").value.trim().replace(/^@/,"");const text=$("supTxt").value.trim();if(!teacherUsername||!text)return;await api("/api/support/reply",{method:"POST",body:JSON.stringify({teacherUsername,text})});$("supTxt").value="";flash("Balasan dikirim ke aplikasi Guru @"+teacherUsername);loadAll(false);};',
+  '$("addTBtn").onclick=async()=>{const mins=Number($("tDur").value||0);const name=$("tName").value.trim()||(mins>0?"Token Darurat ("+mins+"m)":"");if(!name){flash("Isi Nama Guru terlebih dahulu.");return;}const rawTokIn=$("tTok").value.replace(/\\D/g,"");if(rawTokIn.length>0&&rawTokIn.length!==6){flash("Token manual harus tepat 6 angka (atau kosongkan agar dibuat acak otomatis).");return;}const btn=$("addTBtn");btn.disabled=true;try{const username=$("tUser").value.trim().replace(/^@/,"");const rawToken=rawTokIn.slice(0,6);const telegramUserId=$("tTg").value.replace(/\\D/g,"");const expiresAtMillis=mins>0?(Date.now()+mins*60000):0;const r=await api("/api/teachers",{method:"POST",body:JSON.stringify({name,username,rawToken,telegramUserId,expiresAtMillis})});if(!r||!r.teacher)throw new Error("Server tidak mengonfirmasi penyimpanan akun guru.");const saved=r.teacher;const u=saved.username||username||"";$("tName").value="";$("tUser").value="";$("tTok").value="";$("tTg").value="";$("tDur").value="0";showCreds([{id:saved.id,name:saved.name,username:u,token:r.generatedToken||rawToken}]);flash("Tersimpan permanen di server & sinkron ke APK: "+saved.name+(u?" (@"+u+")":"")+(r.generatedToken?" · Token: "+r.generatedToken:""));await loadAll(false);}catch(e){flash("GAGAL menyimpan guru: "+e.message);}finally{btn.disabled=false;}};',
+  '$("supSendBtn").onclick=async()=>{const teacherUsername=$("supUser").value.trim().replace(/^@/,"");const text=$("supTxt").value.trim();if(!teacherUsername||!text)return;try{await api("/api/support/reply",{method:"POST",body:JSON.stringify({teacherUsername,text})});$("supTxt").value="";flash("Balasan dikirim ke aplikasi Guru @"+teacherUsername);loadAll(false);}catch(e){flash("Gagal mengirim balasan: "+e.message);}};',
   '$("printCredsBtn").onclick=()=>openCardModal(lastCredList);',
   '$("printAllCardsBtn").onclick=()=>openCardModal(allTeachersCache.filter(x=>x.active!==false));',
   '$("closeCardModalBtn").onclick=()=>$("cardModal").classList.add("hide");',
@@ -1387,16 +1447,33 @@ http.createServer((req, res) => {
     if (isHttpsReq(req)) parts.push('Secure');
     return parts.join('; ');
   }
+  function normHostNoDefaultPort(h) {
+    return String(h || '').trim().toLowerCase().replace(/:(80|443)$/, '');
+  }
+  function isLocalOrProxyHost(h) {
+    const clean = normHostNoDefaultPort(h).replace(/:\d+$/, '');
+    return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1' || clean === '[::1]' ||
+      clean.startsWith('192.168.') || clean.startsWith('10.') || /^172\.(1[6-9]|2\d|3[01])\./.test(clean);
+  }
   function isValidCookieMutationCsrf() {
     if (req.method === 'GET' || req.method === 'HEAD') return true;
     const xrw = String(req.headers['x-requested-with'] || '').trim();
-    if (xrw !== 'ifp-admin') return false;
+    if (xrw !== 'ifp-admin') {
+      console.warn('[CSRF] Missing X-Requested-With header on', req.method, cleanPath);
+      return false;
+    }
     const origin = String(req.headers['origin'] || '').trim();
     if (origin) {
       try {
-        const oh = new URL(origin).host.toLowerCase();
-        const host = String(req.headers['x-forwarded-host'] || req.headers['host'] || '').split(',')[0].trim().toLowerCase();
-        if (host && oh !== host) return false;
+        const oh = normHostNoDefaultPort(new URL(origin).host);
+        const fwdHost = normHostNoDefaultPort(String(req.headers['x-forwarded-host'] || '').split(',')[0]);
+        const rawHost = normHostNoDefaultPort(String(req.headers['host'] || '').split(',')[0]);
+        const matchesHost = (fwdHost && oh === fwdHost) || (rawHost && oh === rawHost);
+        const viaTunnelOrProxy = Boolean(req.headers['cf-ray'] || req.headers['cf-connecting-ip'] || req.headers['x-forwarded-proto'] || req.headers['x-forwarded-for']);
+        if (!matchesHost && !(viaTunnelOrProxy && isLocalOrProxyHost(rawHost))) {
+          console.warn('[CSRF] Origin mismatch:', oh, 'vs host:', rawHost, 'fwd:', fwdHost);
+          return false;
+        }
       } catch {
         return false;
       }
@@ -1643,6 +1720,7 @@ http.createServer((req, res) => {
       try { body = loginRaw ? JSON.parse(loginRaw) : {}; } catch {}
       const userIn = String(body.username || '').trim().replace(/^@/, '').toLowerCase();
       const passIn = String(body.password || '').trim();
+      const passDigits = passIn.replace(/\D/g, '');
       const clientIp = String(req.headers['cf-connecting-ip'] || (req.socket && req.socket.remoteAddress) || 'ip');
       const rlKey = clientIp + ':' + userIn;
       const now = Date.now();
@@ -1656,7 +1734,10 @@ http.createServer((req, res) => {
         if (t.expiresAtMillis && t.expiresAtMillis > 0 && t.expiresAtMillis <= now) return false;
         const u = String(t.username || slugUsername(t.name)).toLowerCase();
         const idOk = u === userIn || String(t.name || '').trim().toLowerCase() === userIn;
-        return idOk && safeEqualStr(hashTeacherToken(t.tokenSalt, passIn), t.tokenHash);
+        if (!idOk) return false;
+        if (safeEqualStr(hashTeacherToken(t.tokenSalt, passIn), t.tokenHash)) return true;
+        if (passDigits.length === 6 && passDigits !== passIn && safeEqualStr(hashTeacherToken(t.tokenSalt, passDigits), t.tokenHash)) return true;
+        return false;
       });
       if (!matched) {
         const count = (failInfo ? failInfo.count : 0) + 1;
@@ -1967,8 +2048,12 @@ http.createServer((req, res) => {
       const forceMerge = Boolean(body.forceMerge);
       let mutated = false;
       if (roomName) {
+        const hadDevice = Boolean(state.devices[devId]);
         markDeviceHeartbeat(getDevice(devId, roomName));
-        mutated = true;
+        if (!hadDevice || (Date.now() - lastHeartbeatSaveMs) >= 60000) {
+          lastHeartbeatSaveMs = Date.now();
+          mutated = true;
+        }
       }
       if ((forceMerge || state.classes.length === 0) && Array.isArray(body.pushLocalClasses)) {
         for (const c of body.pushLocalClasses) {
@@ -1981,17 +2066,46 @@ http.createServer((req, res) => {
           }
         }
       }
+      if (Array.isArray(body.pendingTeachers) && body.pendingTeachers.length > 0) {
+        for (const t of body.pendingTeachers) {
+          if (!t || !t.name || !t.tokenHash || !t.tokenSalt) continue;
+          if (String(t.id || '').startsWith('t_demo_')) continue;
+          const tid = String(t.id || ('t_' + crypto.randomBytes(4).toString('hex')));
+          const rawU = String(t.username || '').trim().toLowerCase().replace(/[^a-z0-9_.]/g, '');
+          const idxById = state.teachers.findIndex(x => x.id === tid);
+          const u = rawU || ensureUniqueUsername(slugUsername(t.name), tid);
+          const normalized = {
+            id: tid,
+            name: String(t.name).trim(),
+            username: idxById >= 0 ? u : ensureUniqueUsername(u, tid),
+            telegramUserId: String(t.telegramUserId || '').replace(/\D/g, ''),
+            tokenSalt: String(t.tokenSalt),
+            tokenHash: String(t.tokenHash),
+            active: t.active !== false,
+            expiresAtMillis: Number(t.expiresAtMillis || 0)
+          };
+          if (idxById >= 0) {
+            state.teachers[idxById] = normalized;
+          } else {
+            const idxByUser = rawU ? state.teachers.findIndex(x => String(x.username || '').toLowerCase() === rawU) : -1;
+            if (idxByUser >= 0) state.teachers[idxByUser] = normalized;
+            else state.teachers.unshift(normalized);
+          }
+          mutated = true;
+        }
+      }
       if ((forceMerge || state.teachers.length === 0) && Array.isArray(body.pushLocalTeachers)) {
         for (const t of body.pushLocalTeachers) {
           if (!t || !t.name || !t.tokenHash || !t.tokenSalt) continue;
           if (String(t.id || '').startsWith('t_demo_')) continue;
+          const tid = String(t.id || ('t_' + crypto.randomBytes(4).toString('hex')));
           const u = String(t.username || slugUsername(t.name)).trim().toLowerCase();
-          const exists = state.teachers.some(x => x.id === t.id || String(x.username || '').toLowerCase() === u);
+          const exists = state.teachers.some(x => x.id === tid || String(x.username || '').toLowerCase() === u);
           if (!exists) {
             state.teachers.push({
-              id: String(t.id || ('t_' + crypto.randomBytes(4).toString('hex'))),
+              id: tid,
               name: String(t.name).trim(),
-              username: u,
+              username: ensureUniqueUsername(u, tid),
               telegramUserId: String(t.telegramUserId || '').replace(/\D/g, ''),
               tokenSalt: String(t.tokenSalt),
               tokenHash: String(t.tokenHash),
@@ -2019,19 +2133,28 @@ http.createServer((req, res) => {
     if (req.method === 'POST' && cleanPath === '/api/teachers') {
       let entry = body;
       let generatedToken = '';
+      const hasExplicitId = Boolean(entry && String(entry.id || '').trim());
+      const explicitUser = String((entry && entry.username) || '').trim().replace(/^@/, '').toLowerCase().replace(/[^a-z0-9_.]/g, '');
       if (!entry.tokenHash) {
         const name = String(entry.name || '').trim();
-        if (!name) return send(res, 400, { error: 'name_required' });
-        const cleanTok = String(entry.rawToken || '').replace(/\D/g, '');
+        if (!name) return send(res, 400, { ok: false, error: 'Nama guru wajib diisi.' });
+        const rawTokStr = String(entry.rawToken || '').trim();
+        const cleanTok = rawTokStr.replace(/\D/g, '');
+        if (rawTokStr.length > 0 && cleanTok.length !== 6) {
+          return send(res, 400, { ok: false, error: 'Token manual harus tepat 6 angka (atau kosongkan untuk acak).' });
+        }
         generatedToken = cleanTok.length === 6 ? cleanTok : String(crypto.randomInt(0, 1000000)).padStart(6, '0');
         const salt = crypto.randomBytes(12).toString('hex');
-        const username = String(entry.username || '').trim().toLowerCase() || slugUsername(name);
-        entry = { id: entry.id || ('t_' + crypto.randomBytes(4).toString('hex')), name, username, telegramUserId: String(entry.telegramUserId || ''), tokenSalt: salt, tokenHash: hashTeacherToken(salt, generatedToken), active: true, expiresAtMillis: Number(entry.expiresAtMillis || 0) };
+        const id = hasExplicitId ? String(entry.id).trim() : ('t_' + crypto.randomBytes(4).toString('hex'));
+        const username = explicitUser || ensureUniqueUsername(slugUsername(name), id);
+        entry = { id, name, username, telegramUserId: String(entry.telegramUserId || '').replace(/\D/g, ''), tokenSalt: salt, tokenHash: hashTeacherToken(salt, generatedToken), active: true, expiresAtMillis: Number(entry.expiresAtMillis || 0) };
       } else {
         const name = String(entry.name || '').trim();
-        const username = String(entry.username || '').trim().toLowerCase() || slugUsername(name);
+        if (!name) return send(res, 400, { ok: false, error: 'Nama guru wajib diisi.' });
+        const id = hasExplicitId ? String(entry.id).trim() : ('t_' + crypto.randomBytes(4).toString('hex'));
+        const username = explicitUser || ensureUniqueUsername(slugUsername(name), id);
         entry = {
-          id: String(entry.id || ('t_' + crypto.randomBytes(4).toString('hex'))),
+          id,
           name,
           username,
           telegramUserId: String(entry.telegramUserId || '').replace(/\D/g, ''),
@@ -2042,10 +2165,21 @@ http.createServer((req, res) => {
         };
       }
       const normUser = String(entry.username || '').toLowerCase();
-      const idx = state.teachers.findIndex(t => t.id === entry.id || (normUser && String(t.username || '').toLowerCase() === normUser));
-      if (idx >= 0) state.teachers[idx] = entry; else state.teachers.unshift(entry);
-      saveState();
-      return send(res, 200, { teachers: state.teachers, generatedToken });
+      let idx = state.teachers.findIndex(t => t.id === entry.id);
+      if (idx < 0 && explicitUser) {
+        idx = state.teachers.findIndex(t => String(t.username || '').toLowerCase() === normUser);
+      }
+      if (idx >= 0) {
+        entry.id = state.teachers[idx].id;
+        state.teachers[idx] = entry;
+      } else {
+        entry.username = ensureUniqueUsername(entry.username, entry.id);
+        state.teachers.unshift(entry);
+      }
+      if (!saveState()) {
+        return send(res, 500, { ok: false, error: 'Gagal menulis data ke disk server (/app/data/data.json). Periksa izin folder & ruang penyimpanan CasaOS.' });
+      }
+      return send(res, 200, { ok: true, teacher: entry, teachers: state.teachers, generatedToken });
     }
     if (req.method === 'POST' && cleanPath === '/api/alerts') {
       const list = Array.isArray(body.alerts) ? body.alerts : [];

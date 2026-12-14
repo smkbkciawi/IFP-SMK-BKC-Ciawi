@@ -90,6 +90,7 @@ data class AppConfig(
     val cooldownUntilMillis: Long = 0L,
     val classRooms: List<ClassRoomEntry> = emptyList(),
     val teachers: List<TeacherEntry> = emptyList(),
+    val pendingTeacherIds: Set<String> = emptySet(),
     val pendingAlerts: List<SecurityAlertEvent> = emptyList(),
     val adminTodos: List<AdminTodoItem> = emptyList(),
     val schoolAnnouncement: String = DEFAULT_SCHOOL_ANNOUNCEMENT,
@@ -144,7 +145,8 @@ data class FullSyncRequest(
     val roomName: String = "",
     val forceMerge: Boolean = false,
     val pushLocalClasses: List<ClassRoomEntry> = emptyList(),
-    val pushLocalTeachers: List<TeacherEntry> = emptyList()
+    val pushLocalTeachers: List<TeacherEntry> = emptyList(),
+    val pendingTeachers: List<TeacherEntry> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)

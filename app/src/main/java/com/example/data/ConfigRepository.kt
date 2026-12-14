@@ -39,6 +39,9 @@ class ConfigRepository(private val context: Context) {
     private val todosAdapter = moshi.adapter<List<AdminTodoItem>>(
         Types.newParameterizedType(List::class.java, AdminTodoItem::class.java)
     )
+    private val stringListAdapter = moshi.adapter<List<String>>(
+        Types.newParameterizedType(List::class.java, String::class.java)
+    )
 
     private object Keys {
         val SETUP_COMPLETE = booleanPreferencesKey("setup_complete")
@@ -67,6 +70,7 @@ class ConfigRepository(private val context: Context) {
         val COOLDOWN_UNTIL = longPreferencesKey("cooldown_until")
         val CLASSES_JSON = stringPreferencesKey("classes_json")
         val TEACHERS_JSON = stringPreferencesKey("teachers_json")
+        val PENDING_TEACHER_IDS_JSON = stringPreferencesKey("pending_teacher_ids_json")
         val PENDING_ALERTS_JSON = stringPreferencesKey("pending_alerts_json")
         val ADMIN_TODOS_JSON = stringPreferencesKey("admin_todos_json")
         val SCHOOL_ANNOUNCEMENT = stringPreferencesKey("school_announcement")
@@ -84,6 +88,7 @@ class ConfigRepository(private val context: Context) {
 
         val classes = decodeClasses(prefs[Keys.CLASSES_JSON])
         val teachers = decodeTeachers(prefs[Keys.TEACHERS_JSON])
+        val pendingTeacherIds = decodeStringSet(prefs[Keys.PENDING_TEACHER_IDS_JSON])
         val alerts = decodeAlerts(prefs[Keys.PENDING_ALERTS_JSON])
         val todos = decodeTodos(prefs[Keys.ADMIN_TODOS_JSON]).ifEmpty { defaultAdminTodos() }
 
@@ -114,6 +119,7 @@ class ConfigRepository(private val context: Context) {
             cooldownUntilMillis = prefs[Keys.COOLDOWN_UNTIL] ?: 0L,
             classRooms = classes,
             teachers = teachers,
+            pendingTeacherIds = pendingTeacherIds,
             pendingAlerts = alerts,
             adminTodos = todos,
             schoolAnnouncement = prefs[Keys.SCHOOL_ANNOUNCEMENT]?.takeIf { it.isNotBlank() }
@@ -424,11 +430,12 @@ class ConfigRepository(private val context: Context) {
         return addedOrUpdated
     }
 
-    suspend fun upsertTeachersBulk(entries: List<TeacherEntry>): Int {
+    suspend fun upsertTeachersBulk(entries: List<TeacherEntry>, markPending: Boolean = true): Int {
         if (entries.isEmpty()) return 0
         var count = 0
         context.ifpGuardDataStore.edit { prefs ->
             val current = decodeTeachers(prefs[Keys.TEACHERS_JSON]).toMutableList()
+            val pending = decodeStringSet(prefs[Keys.PENDING_TEACHER_IDS_JSON]).toMutableSet()
             entries.forEach { entry ->
                 val idx = current.indexOfFirst {
                     it.id == entry.id || it.name.equals(entry.name, ignoreCase = true)
@@ -438,9 +445,11 @@ class ConfigRepository(private val context: Context) {
                 } else {
                     current.add(entry)
                 }
+                if (markPending) pending.add(entry.id)
                 count++
             }
             prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(current)
+            prefs[Keys.PENDING_TEACHER_IDS_JSON] = stringListAdapter.toJson(pending.toList())
         }
         return count
     }
@@ -513,12 +522,17 @@ class ConfigRepository(private val context: Context) {
         }
     }
 
-    suspend fun upsertTeacher(entry: TeacherEntry) {
+    suspend fun upsertTeacher(entry: TeacherEntry, markPending: Boolean = true) {
         context.ifpGuardDataStore.edit { prefs ->
             val current = decodeTeachers(prefs[Keys.TEACHERS_JSON]).toMutableList()
             val idx = current.indexOfFirst { it.id == entry.id }
             if (idx >= 0) current[idx] = entry else current.add(0, entry)
             prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(current)
+            if (markPending) {
+                val pending = decodeStringSet(prefs[Keys.PENDING_TEACHER_IDS_JSON]).toMutableSet()
+                pending.add(entry.id)
+                prefs[Keys.PENDING_TEACHER_IDS_JSON] = stringListAdapter.toJson(pending.toList())
+            }
         }
     }
 
@@ -526,12 +540,43 @@ class ConfigRepository(private val context: Context) {
         context.ifpGuardDataStore.edit { prefs ->
             val updated = decodeTeachers(prefs[Keys.TEACHERS_JSON]).filterNot { it.id == teacherId }
             prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(updated)
+            val pending = decodeStringSet(prefs[Keys.PENDING_TEACHER_IDS_JSON]).toMutableSet()
+            if (pending.remove(teacherId)) {
+                prefs[Keys.PENDING_TEACHER_IDS_JSON] = stringListAdapter.toJson(pending.toList())
+            }
         }
     }
 
-    suspend fun replaceTeachersCache(teachers: List<TeacherEntry>) {
+    suspend fun clearPendingTeacherIds(ids: Collection<String>) {
+        if (ids.isEmpty()) return
         context.ifpGuardDataStore.edit { prefs ->
-            prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(teachers)
+            val pending = decodeStringSet(prefs[Keys.PENDING_TEACHER_IDS_JSON]).toMutableSet()
+            pending.removeAll(ids.toSet())
+            prefs[Keys.PENDING_TEACHER_IDS_JSON] = stringListAdapter.toJson(pending.toList())
+        }
+    }
+
+    suspend fun replaceTeachersCache(
+        teachers: List<TeacherEntry>,
+        confirmedPendingIds: Set<String> = emptySet()
+    ) {
+        context.ifpGuardDataStore.edit { prefs ->
+            val localCurrent = decodeTeachers(prefs[Keys.TEACHERS_JSON])
+            val pending = decodeStringSet(prefs[Keys.PENDING_TEACHER_IDS_JSON]).toMutableSet()
+            val serverIds = teachers.map { it.id }.toSet()
+            val serverUsers = teachers.map { it.username.lowercase() }.filter { it.isNotBlank() }.toSet()
+            pending.removeAll(confirmedPendingIds)
+            // Also clear any pending IDs that are already present in the authoritative server list
+            pending.removeAll { pid -> pid in serverIds }
+            val merged = mergeServerWithPendingLocalTeachers(
+                serverTeachers = teachers,
+                localTeachers = localCurrent,
+                remainingPendingIds = pending,
+                serverIds = serverIds,
+                serverUsers = serverUsers
+            )
+            prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(merged)
+            prefs[Keys.PENDING_TEACHER_IDS_JSON] = stringListAdapter.toJson(pending.toList())
         }
     }
 
@@ -541,7 +586,8 @@ class ConfigRepository(private val context: Context) {
         botUsername: String? = null,
         announcement: String? = null,
         classes: List<ClassRoomEntry>? = null,
-        teachers: List<TeacherEntry>? = null
+        teachers: List<TeacherEntry>? = null,
+        confirmedPendingTeacherIds: Set<String> = emptySet()
     ) {
         context.ifpGuardDataStore.edit { prefs ->
             val normSecret = TotpEngine.normalizeSecret(totpSecret.orEmpty())
@@ -565,7 +611,21 @@ class ConfigRepository(private val context: Context) {
                 prefs[Keys.CLASSES_JSON] = classesAdapter.toJson(classes)
             }
             if (teachers != null) {
-                prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(teachers)
+                val localCurrent = decodeTeachers(prefs[Keys.TEACHERS_JSON])
+                val pending = decodeStringSet(prefs[Keys.PENDING_TEACHER_IDS_JSON]).toMutableSet()
+                val serverIds = teachers.map { it.id }.toSet()
+                val serverUsers = teachers.map { it.username.lowercase() }.filter { it.isNotBlank() }.toSet()
+                pending.removeAll(confirmedPendingTeacherIds)
+                pending.removeAll { pid -> pid in serverIds }
+                val merged = mergeServerWithPendingLocalTeachers(
+                    serverTeachers = teachers,
+                    localTeachers = localCurrent,
+                    remainingPendingIds = pending,
+                    serverIds = serverIds,
+                    serverUsers = serverUsers
+                )
+                prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(merged)
+                prefs[Keys.PENDING_TEACHER_IDS_JSON] = stringListAdapter.toJson(pending.toList())
             }
         }
     }
@@ -735,6 +795,11 @@ class ConfigRepository(private val context: Context) {
                 !isDummy
             }
             prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(remaining)
+            if (removedIds.isNotEmpty()) {
+                val pending = decodeStringSet(prefs[Keys.PENDING_TEACHER_IDS_JSON]).toMutableSet()
+                pending.removeAll(removedIds.toSet())
+                prefs[Keys.PENDING_TEACHER_IDS_JSON] = stringListAdapter.toJson(pending.toList())
+            }
             val todos = decodeTodos(prefs[Keys.ADMIN_TODOS_JSON]).ifEmpty { defaultAdminTodos() }
             val updatedTodos = todos.map { item ->
                 if (item.id == "todo_clean_dummy") item.copy(done = true) else item
@@ -762,6 +827,27 @@ class ConfigRepository(private val context: Context) {
     private fun decodeTodos(json: String?): List<AdminTodoItem> {
         if (json.isNullOrBlank()) return emptyList()
         return runCatching { todosAdapter.fromJson(json).orEmpty() }.getOrDefault(emptyList())
+    }
+
+    private fun decodeStringSet(json: String?): Set<String> {
+        if (json.isNullOrBlank()) return emptySet()
+        return runCatching { stringListAdapter.fromJson(json).orEmpty().toSet() }.getOrDefault(emptySet())
+    }
+
+    private fun mergeServerWithPendingLocalTeachers(
+        serverTeachers: List<TeacherEntry>,
+        localTeachers: List<TeacherEntry>,
+        remainingPendingIds: Set<String>,
+        serverIds: Set<String>,
+        serverUsers: Set<String>
+    ): List<TeacherEntry> {
+        if (remainingPendingIds.isEmpty()) return serverTeachers
+        val preserved = localTeachers.filter { local ->
+            local.id in remainingPendingIds &&
+                local.id !in serverIds &&
+                (local.username.isBlank() || local.username.lowercase() !in serverUsers)
+        }
+        return if (preserved.isEmpty()) serverTeachers else preserved + serverTeachers
     }
 
     private fun defaultAdminTodos(): List<AdminTodoItem> = listOf(
