@@ -1,0 +1,6 @@
+{
+  "name": "IFP SMK BKC Ciawi",
+  "description": "Aplikasi pengunci dan pembuka layar IFP SMK Bhakti Kencana Ciawi khusus guru dengan token dinamis hybrid, QR, import Excel (.xlsx), dan dashboard AdminLTE.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

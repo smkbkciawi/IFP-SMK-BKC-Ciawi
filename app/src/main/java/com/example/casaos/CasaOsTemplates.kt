@@ -1,0 +1,1097 @@
+package com.example.casaos
+
+/**
+ * Ready-to-deploy CasaOS Docker Compose configuration for IFP Guard Server:
+ * - Persists teachers, devices, and access logs in /DATA/AppData/ifp-guard/data.json
+ * - Supports Teacher Roster salted SHA-256 tokens, Offline TOTP, Dynamic QR HMAC unlock,
+ *   and real-time Security Alerts
+ * - Built-in Telegram Bot (long polling via HTTPS — zero port forwarding required!)
+ */
+object CasaOsTemplates {
+
+    fun buildDockerCompose(totpSecret: String, totpPeriodSeconds: Int, apiToken: String): String {
+        val safeSecret = totpSecret.ifBlank { "GANTI_DENGAN_SECRET_BASE32_ANDA" }
+        val safeToken = apiToken.ifBlank { "GANTI_TOKEN_API_SEKOLAH" }
+        return """
+name: ifp-bkc
+services:
+  ifp-bkc:
+    image: node:20-alpine
+    container_name: ifp-bkc
+    restart: unless-stopped
+    mem_limit: 192m
+    ports:
+      - "8788:8788"
+    volumes:
+      - /DATA/AppData/ifp-bkc:/app/data
+    environment:
+      PORT: "8788"
+      DATA_FILE: "/app/data/data.json"
+      TOTP_SECRET: "$safeSecret"
+      TOTP_PERIOD: "$totpPeriodSeconds"
+      API_TOKEN: "$safeToken"
+      TELEGRAM_BOT_TOKEN: ""
+      ADMIN_CHAT_IDS: ""
+      OFFLINE_ALERT_MINUTES: "2"
+      SCHOOL_HOURS_WIB: "06-17"
+      APK_FILE: "/app/data/IFP-SMK-BKC-Ciawi.apk"
+      APK_DOWNLOAD_URL: ""
+    command:
+      - node
+      - -e
+      - |
+        const http = require('http');
+        const https = require('https');
+        const crypto = require('crypto');
+        const fs = require('fs');
+        const path = require('path');
+
+        const PORT = Number(process.env.PORT || 8788);
+        const DATA_FILE = process.env.DATA_FILE || '/app/data/data.json';
+        const APK_FILE = process.env.APK_FILE || '/app/data/IFP-SMK-BKC-Ciawi.apk';
+        const APK_DOWNLOAD_URL = String(process.env.APK_DOWNLOAD_URL || '').trim();
+        const SECRET = (process.env.TOTP_SECRET || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+        const PERIOD = Math.max(30, Number(process.env.TOTP_PERIOD || 900));
+        const QR_ROTATION = 90;
+        const API_TOKEN = (process.env.API_TOKEN || '').trim();
+        const TG_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+        const ADMIN_IDS = new Set((process.env.ADMIN_CHAT_IDS || '').split(',').map(s => s.trim()).filter(Boolean));
+        const OFFLINE_MIN = Math.max(1, Number(process.env.OFFLINE_ALERT_MINUTES || 2));
+        const OFFLINE_MS = OFFLINE_MIN * 60000;
+        const SCHOOL_HOURS_WIB = String(process.env.SCHOOL_HOURS_WIB || '06-17').trim();
+
+        let botUsername = '';
+        const DEFAULT_ANN = 'Selamat datang di SMK Bhakti Kencana Ciawi · Jaga kebersihan & ketertiban kelas.';
+        let state = { devices: {}, teachers: [], classes: [], supportMessages: [], announcement: DEFAULT_ANN, offlineAlertEnabled: true };
+        try {
+          fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+          if (fs.existsSync(DATA_FILE)) {
+            const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+            state.devices = parsed.devices || {};
+            state.teachers = Array.isArray(parsed.teachers) ? parsed.teachers : [];
+            state.classes = Array.isArray(parsed.classes) ? parsed.classes : [];
+            state.supportMessages = Array.isArray(parsed.supportMessages) ? parsed.supportMessages.slice(-200) : [];
+            if (typeof parsed.announcement === 'string' && parsed.announcement.trim()) state.announcement = parsed.announcement.trim();
+            if (typeof parsed.offlineAlertEnabled === 'boolean') state.offlineAlertEnabled = parsed.offlineAlertEnabled;
+          }
+        } catch (e) { console.error('Load error:', e.message); }
+
+        function slugClassId(name) {
+          return String(name || 'X-FARMASI-1').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'X-FARMASI-1';
+        }
+        function slugUsername(name) {
+          return String(name || 'guru').trim().toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 24) || 'guru';
+        }
+
+        function saveState() {
+          try { fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2)); } catch {}
+        }
+
+        function safeEqualStr(a, b) {
+          const ba = Buffer.from(String(a || ''));
+          const bb = Buffer.from(String(b || ''));
+          return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+        }
+
+        function decodeBase32(str) {
+          const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+          let bits = 0, val = 0, out = [];
+          for (const ch of str) {
+            const idx = alpha.indexOf(ch);
+            if (idx < 0) continue;
+            val = (val << 5) | idx; bits += 5;
+            if (bits >= 8) { bits -= 8; out.push((val >>> bits) & 0xff); }
+          }
+          return Buffer.from(out);
+        }
+
+        function totp(counter) {
+          const key = decodeBase32(SECRET);
+          const buf = Buffer.alloc(8);
+          buf.writeBigInt64BE(BigInt(counter));
+          const h = crypto.createHmac('sha1', key).update(buf).digest();
+          const off = h[h.length - 1] & 0x0f;
+          const bin = ((h[off] & 0x7f) << 24) | ((h[off+1] & 0xff) << 16) | ((h[off+2] & 0xff) << 8) | (h[off+3] & 0xff);
+          return String(bin % 1000000).padStart(6, '0');
+        }
+
+        function verifyTotp(code) {
+          const clean = String(code || '').replace(/\D/g, '');
+          if (clean.length !== 6 || SECRET.length < 16) return false;
+          const nowStep = Math.floor(Date.now() / 1000 / PERIOD);
+          for (let d = -1; d <= 1; d++) {
+            if (safeEqualStr(totp(nowStep + d), clean)) return true;
+          }
+          return false;
+        }
+
+        function hashTeacherToken(saltHex, rawToken) {
+          return crypto.createHash('sha256').update(saltHex + ':' + rawToken).digest('hex');
+        }
+
+        function verifyTeacherRoster(code) {
+          const clean = String(code || '').replace(/\D/g, '');
+          if (clean.length !== 6) return null;
+          const now = Date.now();
+          for (const t of state.teachers) {
+            if (!t.active) continue;
+            if (t.expiresAtMillis && t.expiresAtMillis > 0 && t.expiresAtMillis <= now) continue;
+            if (safeEqualStr(hashTeacherToken(t.tokenSalt, clean), t.tokenHash)) return t;
+          }
+          return null;
+        }
+
+        function verifyQrSignature(deviceId, slot, sigHex) {
+          if (SECRET.length < 16) return false;
+          const nowSlot = Math.floor(Date.now() / 1000 / QR_ROTATION);
+          if (Math.abs(nowSlot - Number(slot)) > 1) return false;
+          const cleanId = String(deviceId || '').toUpperCase().replace(/[^A-Z0-9-]/g, '-');
+          const expected = crypto.createHmac('sha256', SECRET).update(cleanId + ':' + Number(slot)).digest('hex').slice(0, 12);
+          return safeEqualStr(expected, String(sigHex || '').toLowerCase());
+        }
+
+        function getDevice(id, roomName) {
+          const cleanId = String(id || 'X-FARMASI-1').toUpperCase().replace(/[^A-Z0-9-]/g, '-');
+          if (!state.devices[cleanId]) {
+            state.devices[cleanId] = { deviceId: cleanId, roomName: roomName || cleanId, locked: true, expiresAtMillis: 0, updatedAtMillis: Date.now(), lastSeenAtMillis: 0, offlineAlerted: false, source: 'init', activeTeacherName: '' };
+          }
+          const d = state.devices[cleanId];
+          if (typeof d.lastSeenAtMillis !== 'number') d.lastSeenAtMillis = 0;
+          if (typeof d.offlineAlerted !== 'boolean') d.offlineAlerted = false;
+          if (roomName) d.roomName = String(roomName);
+          if (!d.locked && d.expiresAtMillis > 0 && Date.now() >= d.expiresAtMillis) {
+            d.locked = true; d.expiresAtMillis = 0; d.activeTeacherName = ''; d.updatedAtMillis = Date.now(); d.source = 'timeout';
+            saveState();
+          }
+          d.online = Boolean(d.lastSeenAtMillis > 0 && (Date.now() - d.lastSeenAtMillis) < OFFLINE_MS);
+          return d;
+        }
+
+        function markDeviceHeartbeat(d) {
+          if (!d) return;
+          const wasOfflineAlerted = Boolean(d.offlineAlerted);
+          d.lastSeenAtMillis = Date.now();
+          d.online = true;
+          if (wasOfflineAlerted) {
+            d.offlineAlerted = false;
+            saveState();
+            notifyAdmins('🔌 PANEL IFP KEMBALI ONLINE\n🏫 Kelas: ' + (d.roomName || d.deviceId) + ' (' + d.deviceId + ')\nStatus layar: ' + (d.locked ? 'Terkunci' : 'Terbuka'));
+          }
+        }
+
+        function isWithinSchoolHoursWib() {
+          const m = SCHOOL_HOURS_WIB.match(/^(\d{1,2})\s*-\s*(\d{1,2})$/);
+          const startH = m ? Number(m[1]) : 6;
+          const endH = m ? Number(m[2]) : 17;
+          if (startH <= 0 && endH >= 24) return true;
+          const wib = new Date(Date.now() + 7 * 3600000);
+          const day = wib.getUTCDay();
+          const hour = wib.getUTCHours();
+          return day >= 1 && day <= 6 && hour >= startH && hour < endH;
+        }
+
+        setInterval(() => {
+          if (!state.offlineAlertEnabled || !isWithinSchoolHoursWib()) return;
+          const now = Date.now();
+          let changed = false;
+          for (const k of Object.keys(state.devices)) {
+            const d = state.devices[k];
+            if (d && d.lastSeenAtMillis > 0 && !d.offlineAlerted && (now - d.lastSeenAtMillis) >= OFFLINE_MS) {
+              d.offlineAlerted = true;
+              d.online = false;
+              changed = true;
+              notifyAdmins(
+                '🔌 PANEL IFP OFFLINE (> ' + OFFLINE_MIN + ' menit)\n' +
+                '🏫 Kelas: ' + (d.roomName || d.deviceId) + ' (' + d.deviceId + ')\n' +
+                '⚠️ Panel tidak merespons server. Periksa kabel listrik atau Wi-Fi (kemungkinan dicabut siswa / mati lampu).'
+              );
+            }
+          }
+          if (changed) saveState();
+        }, 30000);
+
+        function tgApi(method, payload) {
+          if (!TG_TOKEN) return Promise.resolve(null);
+          return new Promise(resolve => {
+            const body = JSON.stringify(payload || {});
+            const req = https.request({
+              hostname: 'api.telegram.org',
+              path: '/bot' + TG_TOKEN + '/' + method,
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+              timeout: 25000
+            }, res => {
+              let raw = '';
+              res.on('data', c => raw += c);
+              res.on('end', () => { try { resolve(JSON.parse(raw)); } catch { resolve(null); } });
+            });
+            req.on('error', () => resolve(null));
+            req.write(body);
+            req.end();
+          });
+        }
+
+        function notifyAdmins(text) {
+          for (const chatId of ADMIN_IDS) { tgApi('sendMessage', { chat_id: chatId, text }); }
+        }
+
+        function formatAlertMsg(a) {
+          const icons = { WRONG_TOKEN_LIMIT: '🚨', STUDENT_TAMPER_WARNING: '⚠️', ADMIN_PIN_FAILED: '🚨', DEVICE_REBOOTED: '⚡', SCREEN_UNLOCKED: '🔓', SCREEN_LOCKED: '🔒' };
+          const icon = icons[a.type] || 'ℹ️';
+          const delayed = (Date.now() - Number(a.occurredAtMillis || Date.now())) > 60000 ? ' [Tertunda saat offline]' : '';
+          return icon + ' [' + (a.roomName || a.deviceId) + ']' + delayed + '\n' + (a.detail || a.type) + (a.actorName ? '\nPelaku: ' + a.actorName : '');
+        }
+
+        function appendSupportMessage(entry) {
+          state.supportMessages.push(entry);
+          if (state.supportMessages.length > 200) state.supportMessages = state.supportMessages.slice(-200);
+          saveState();
+          return entry;
+        }
+
+        async function handleTelegramMessage(msg) {
+          const chatId = String(msg.chat && msg.chat.id || '');
+          const fromId = String(msg.from && msg.from.id || '');
+          const text = String(msg.text || '').trim();
+          if (!chatId || !text) return;
+
+          const isAdmin = ADMIN_IDS.has(fromId) || ADMIN_IDS.has(chatId);
+          const regTeacher = state.teachers.find(t => t.active && t.telegramUserId && (t.telegramUserId === fromId || t.telegramUserId === chatId) && (!t.expiresAtMillis || t.expiresAtMillis > Date.now()));
+
+          // /id command works for anyone so Admin/Guru can get their Telegram User ID easily
+          const rawCmd = text.split(/\s+/)[0].toLowerCase().split('@')[0];
+          if (rawCmd === '/id' || rawCmd === '/myid') {
+            return tgApi('sendMessage', { chat_id: chatId, text: '🆔 ID Telegram Anda: ' + fromId + '\nKirim angka ini ke Admin IT SMK BKC Ciawi agar akun Telegram Anda terhubung.' });
+          }
+
+          // QR Deep Link Unlock: /start u_<deviceId>_<slot>_<sig>
+          const qrMatch = text.match(/^\/start\s+u_([A-Za-z0-9-]+)_(\d+)_([0-9a-fA-F]{12})$/);
+          if (qrMatch) {
+            if (!isAdmin && !regTeacher) return tgApi('sendMessage', { chat_id: chatId, text: '⛔ Akun Telegram Anda belum terdaftar sebagai Guru/Admin IFP.\nKetik /id lalu kirim ID Anda ke Admin IT.' });
+            const [, devId, slot, sig] = qrMatch;
+            if (!verifyQrSignature(devId, slot, sig)) return tgApi('sendMessage', { chat_id: chatId, text: '❌ QR sudah kedaluwarsa atau tidak valid. Scan ulang QR terbaru di layar.' });
+            const dev = getDevice(devId);
+            const actor = regTeacher ? regTeacher.name : 'Admin Telegram';
+            dev.locked = false; dev.expiresAtMillis = Date.now() + 90 * 60000; dev.updatedAtMillis = Date.now(); dev.source = 'telegram_qr'; dev.activeTeacherName = actor;
+            saveState();
+            notifyAdmins('🔓 [' + dev.roomName + '] Dibuka via Scan QR Telegram oleh ' + actor);
+            return tgApi('sendMessage', { chat_id: chatId, text: '✅ Layar ' + dev.roomName + ' (' + dev.deviceId + ') dibuka untuk ' + actor + ' (90 menit).' });
+          }
+
+          if (!isAdmin && !regTeacher) {
+            if (rawCmd === '/start') {
+              return tgApi('sendMessage', { chat_id: chatId, text: 'Halo! Ini Bot IFP SMK Bhakti Kencana Ciawi.\nKetik /id lalu kirim angkanya ke Admin IT agar akun Anda diaktifkan.' });
+            }
+            return;
+          }
+
+          const parts = text.split(/\s+/);
+          const cmd = parts[0].toLowerCase().split('@')[0];
+          const actorName = regTeacher ? regTeacher.name : 'Admin Telegram';
+
+          // Commands available to BOTH Registered Teachers & Admins
+          if (cmd === '/status') {
+            const list = Object.keys(state.devices).map(k => getDevice(k));
+            if (!list.length) return tgApi('sendMessage', { chat_id: chatId, text: 'Belum ada panel IFP terhubung.' });
+            const lines = list.map(d => (d.locked ? '🔒' : '🔓') + ' ' + d.deviceId + ' (' + d.roomName + ') — ' + (d.online ? 'Online' : 'OFFLINE') + ' · ' + (d.locked ? 'Terkunci' : 'Terbuka (' + (d.activeTeacherName || 'Aktif') + ')'));
+            return tgApi('sendMessage', { chat_id: chatId, text: 'Status Panel IFP (Alert Offline: ' + (state.offlineAlertEnabled ? 'AKTIF' : 'NONAKTIF') + '):\n' + lines.join('\n') });
+          }
+          if (cmd === '/token') {
+            if (SECRET.length < 16) return tgApi('sendMessage', { chat_id: chatId, text: 'Token dinamis belum dikonfigurasi.' });
+            const nowStep = Math.floor(Date.now() / 1000 / PERIOD);
+            return tgApi('sendMessage', { chat_id: chatId, text: '🔑 Token Dinamis IFP saat ini: ' + totp(nowStep) + '\nBerlaku untuk semua panel kelas (tetap bisa dipakai saat Wi-Fi offline).' });
+          }
+          if (cmd === '/buka' && parts[1]) {
+            const mins = Math.max(0, Number(parts[2] || 90));
+            const dev = getDevice(parts[1]);
+            dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'telegram_unlock'; dev.activeTeacherName = actorName;
+            saveState();
+            notifyAdmins('🔓 [' + dev.roomName + '] Dibuka via Telegram oleh ' + actorName);
+            return tgApi('sendMessage', { chat_id: chatId, text: '🔓 ' + dev.deviceId + ' dibuka oleh ' + actorName + ' (' + (mins > 0 ? mins + ' menit' : 'manual') + ').' });
+          }
+          if (cmd === '/kunci' && parts[1]) {
+            const dev = getDevice(parts[1]);
+            dev.locked = true; dev.expiresAtMillis = 0; dev.activeTeacherName = ''; dev.updatedAtMillis = Date.now(); dev.source = 'telegram_lock';
+            saveState();
+            return tgApi('sendMessage', { chat_id: chatId, text: '🔒 ' + dev.deviceId + ' dikunci.' });
+          }
+
+          if (!isAdmin) {
+            return tgApi('sendMessage', { chat_id: chatId, text: 'Perintah Guru IFP SMK BKC Ciawi:\n/status — Cek status layar kelas\n/token — Lihat token dinamis saat ini\n/buka <ID_KELAS> [menit]\n/kunci <ID_KELAS>\n/id — Lihat ID Telegram Anda' });
+          }
+
+          // Admin-Only Commands
+          if (cmd === '/kunci_semua') {
+            for (const k of Object.keys(state.devices)) {
+              const d = state.devices[k]; d.locked = true; d.expiresAtMillis = 0; d.activeTeacherName = ''; d.updatedAtMillis = Date.now(); d.source = 'telegram_lock';
+            }
+            saveState();
+            return tgApi('sendMessage', { chat_id: chatId, text: '🔒 Semua panel IFP berhasil dikunci.' });
+          }
+          if (cmd === '/tambah_guru' && parts.length >= 2) {
+            const name = parts.slice(1).join(' ');
+            const username = slugUsername(name);
+            const rawToken = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+            const salt = crypto.randomBytes(12).toString('hex');
+            const entry = { id: 't_' + crypto.randomBytes(4).toString('hex'), name, username, telegramUserId: '', tokenSalt: salt, tokenHash: hashTeacherToken(salt, rawToken), active: true, expiresAtMillis: 0 };
+            state.teachers.unshift(entry); saveState();
+            return tgApi('sendMessage', { chat_id: chatId, text: '✅ Guru ditambahkan: ' + name + '\nUsername: ' + username + '\nPassword/Token: ' + rawToken + '\n(Guru langsung bisa login di APK)' });
+          }
+          if (cmd === '/tamu') {
+            const mins = Math.max(15, Number(parts[1] || 120));
+            const rawToken = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+            const salt = crypto.randomBytes(12).toString('hex');
+            const username = 'tamu' + rawToken.slice(-3);
+            const entry = { id: 'g_' + crypto.randomBytes(4).toString('hex'), name: 'Guru Tamu', username, telegramUserId: '', tokenSalt: salt, tokenHash: hashTeacherToken(salt, rawToken), active: true, expiresAtMillis: Date.now() + mins * 60000 };
+            state.teachers.unshift(entry); saveState();
+            return tgApi('sendMessage', { chat_id: chatId, text: '🎟 Akun Tamu (' + mins + ' menit):\nUsername: ' + username + '\nToken: ' + rawToken });
+          }
+          if (cmd === '/tambah_kelas' && parts.length >= 2) {
+            const name = parts.slice(1).join(' ');
+            const id = slugClassId(name);
+            if (!state.classes.some(c => c.id === id)) { state.classes.unshift({ id, name }); saveState(); }
+            return tgApi('sendMessage', { chat_id: chatId, text: '🏫 Kelas ditambahkan: ' + name + ' (' + id + ')' });
+          }
+          if (cmd === '/guru') {
+            if (!state.teachers.length) return tgApi('sendMessage', { chat_id: chatId, text: 'Daftar guru masih kosong.' });
+            return tgApi('sendMessage', { chat_id: chatId, text: 'Daftar Guru:\n' + state.teachers.map((t, i) => (i+1) + '. ' + t.name + ' (@' + (t.username || slugUsername(t.name)) + ')' + (t.expiresAtMillis > 0 ? ' [Tamu]' : '')).join('\n') });
+          }
+          if (cmd === '/info' && parts.length >= 2) {
+            state.announcement = parts.slice(1).join(' ').trim().slice(0, 200);
+            saveState();
+            return tgApi('sendMessage', { chat_id: chatId, text: '📢 Pengumuman layar kunci IFP diperbarui:\n' + state.announcement });
+          }
+          if (cmd === '/offline_alert') {
+            const arg = String(parts[1] || '').toLowerCase();
+            if (arg === 'on' || arg === 'aktif') {
+              state.offlineAlertEnabled = true; saveState();
+            } else if (arg === 'off' || arg === 'nonaktif') {
+              state.offlineAlertEnabled = false; saveState();
+            }
+            return tgApi('sendMessage', { chat_id: chatId, text: '🔌 Notifikasi IFP Offline (> ' + OFFLINE_MIN + ' mnt, jam sekolah WIB ' + SCHOOL_HOURS_WIB + '): ' + (state.offlineAlertEnabled ? 'AKTIF' : 'NONAKTIF') + '\nGunakan /offline_alert on atau /offline_alert off.' });
+          }
+          if (cmd === '/balas' && parts.length >= 3) {
+            const targetUser = parts[1].replace(/^@/, '').toLowerCase();
+            const replyText = parts.slice(2).join(' ').trim().slice(0, 500);
+            if (!replyText) return tgApi('sendMessage', { chat_id: chatId, text: 'Format: /balas <username_guru> <pesan balasan>' });
+            const matchedT = state.teachers.find(t => String(t.username || slugUsername(t.name)).toLowerCase() === targetUser);
+            const tName = matchedT ? matchedT.name : targetUser;
+            appendSupportMessage({
+              id: 'm_' + crypto.randomBytes(5).toString('hex'),
+              teacherName: tName,
+              teacherUsername: targetUser,
+              roomName: '',
+              sender: 'admin',
+              senderName: 'Admin IT (Telegram)',
+              text: replyText,
+              createdAtMillis: Date.now()
+            });
+            return tgApi('sendMessage', { chat_id: chatId, text: '✅ Balasan terkirim ke aplikasi Guru ' + tName + ' (@' + targetUser + ').' });
+          }
+          // Direct Swipe-Reply to forwarded Teacher Help notification in Telegram!
+          if (!text.startsWith('/') && msg.reply_to_message && msg.reply_to_message.text) {
+            const replyMatch = String(msg.reply_to_message.text).match(/\(@([a-z0-9_.]+)\)/i);
+            if (replyMatch) {
+              const targetUser = replyMatch[1].toLowerCase();
+              const replyText = text.slice(0, 500);
+              const matchedT = state.teachers.find(t => String(t.username || slugUsername(t.name)).toLowerCase() === targetUser);
+              const tName = matchedT ? matchedT.name : targetUser;
+              appendSupportMessage({
+                id: 'm_' + crypto.randomBytes(5).toString('hex'),
+                teacherName: tName,
+                teacherUsername: targetUser,
+                roomName: '',
+                sender: 'admin',
+                senderName: 'Admin IT (Telegram)',
+                text: replyText,
+                createdAtMillis: Date.now()
+              });
+              return tgApi('sendMessage', { chat_id: chatId, text: '✅ Balasan terkirim ke aplikasi Guru ' + tName + ' (@' + targetUser + ').' });
+            }
+          }
+          tgApi('sendMessage', { chat_id: chatId, text: 'Perintah Admin IFP SMK BKC Ciawi:\n/status\n/token\n/buka <ID> [menit]\n/kunci <ID>\n/kunci_semua\n/tambah_kelas <Nama Kelas>\n/tambah_guru <Nama>\n/tamu [menit]\n/guru\n/info <pengumuman layar IFP>\n/offline_alert on|off\n/balas <username> <pesan>\n/id' });
+        }
+
+        let tgOffset = 0;
+        async function pollTelegram() {
+          if (!TG_TOKEN) return;
+          const me = await tgApi('getMe', {});
+          if (me && me.ok && me.result) botUsername = me.result.username || '';
+          while (true) {
+            try {
+              const upd = await tgApi('getUpdates', { offset: tgOffset, timeout: 20 });
+              if (upd && upd.ok && Array.isArray(upd.result)) {
+                for (const item of upd.result) {
+                  tgOffset = item.update_id + 1;
+                  if (item.message) await handleTelegramMessage(item.message);
+                }
+              }
+            } catch {}
+            await new Promise(r => setTimeout(r, 1000));
+          }
+        }
+        pollTelegram();
+
+        function send(res, code, obj) {
+          res.writeHead(code, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(obj));
+        }
+
+        function resolveApkInfo() {
+          if (APK_DOWNLOAD_URL && /^https?:\/\//i.test(APK_DOWNLOAD_URL)) {
+            return { available: true, externalUrl: APK_DOWNLOAD_URL, filename: 'IFP-SMK-BKC-Ciawi.apk', sizeBytes: 0 };
+          }
+          try {
+            if (fs.existsSync(APK_FILE)) {
+              const st = fs.statSync(APK_FILE);
+              if (st.isFile() && st.size > 0) return { available: true, filePath: APK_FILE, filename: path.basename(APK_FILE), sizeBytes: st.size };
+            }
+            const dir = path.dirname(APK_FILE);
+            if (fs.existsSync(dir)) {
+              const found = fs.readdirSync(dir).find(f => /\.apk$/i.test(f));
+              if (found) {
+                const full = path.join(dir, found);
+                const st = fs.statSync(full);
+                if (st.isFile() && st.size > 0) return { available: true, filePath: full, filename: found, sizeBytes: st.size };
+              }
+            }
+          } catch {}
+          return { available: false, filename: 'IFP-SMK-BKC-Ciawi.apk', sizeBytes: 0 };
+        }
+
+        const ADMIN_HTML = [
+          '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+          '<title>IFP SMK Bhakti Kencana Ciawi — AdminLTE</title><style>',
+          '*{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}body{margin:0;background:#FFFCF3;color:#1F1A14}',
+          '.wrap{display:flex;min-height:100vh}.side{width:238px;background:#262019;color:#E0D6C5;display:flex;flex-direction:column;flex-shrink:0}',
+          '.brand{padding:16px 18px;font-weight:700;color:#FEF0B5;background:#1B1610;border-bottom:2px solid #C81E25;font-size:15px}',
+          '.nav{padding:10px;display:flex;flex-direction:column;gap:4px}.nav button{background:none;border:0;color:#E0D6C5;text-align:left;padding:10px 12px;border-radius:6px;cursor:pointer;font-size:14px}',
+          '.nav button.active,.nav button:hover{background:#B37400;color:#fff}.main{flex:1;display:flex;flex-direction:column;min-width:0}',
+          '.top{background:#fff;border-bottom:1px solid #E7DCB9;padding:12px 20px;display:flex;justify-content:space-between;align-items:center}',
+          '.content{padding:20px;max-width:1100px;width:100%}.grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:18px}',
+          '.kpi{border-radius:10px;padding:16px;color:#fff}.kpi b{font-size:28px;display:block}.c-info{background:#1D63B8}.c-ok{background:#B37400}.c-warn{background:#EAB308;color:#1F1A14}.c-err{background:#C81E25}',
+          '.card{background:#fff;border-radius:10px;border:1px solid #E7DCB9;border-top:3px solid #B37400;margin-bottom:16px;overflow:hidden}',
+          '.card-h{padding:12px 16px;border-bottom:1px solid #F3ECD6;font-weight:700;display:flex;justify-content:space-between;align-items:center}',
+          '.card-b{padding:16px}.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}',
+          'input{padding:9px 11px;border:1px solid #D9C58F;border-radius:6px;font-size:14px;flex:1;min-width:160px}',
+          'button.btn{padding:9px 14px;border:0;border-radius:6px;cursor:pointer;font-weight:600;font-size:13px;color:#fff;background:#B37400}',
+          'button.btn-ok{background:#B37400}button.btn-info{background:#1D63B8}button.btn-err{background:#C81E25}button.btn-sec{background:#6B5F4D}',
+          'table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:10px 8px;border-bottom:1px solid #F3ECD6;text-align:left}',
+          '.badge{display:inline-block;padding:3px 9px;border-radius:12px;font-size:12px;font-weight:600;color:#fff}',
+          '.apk-bar{background:#262019;color:#FEF0B5;border-bottom:2px solid #C81E25;padding:9px 18px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}',
+          '.apk-btn{display:inline-flex;align-items:center;gap:6px;text-decoration:none;background:#B37400;color:#fff;padding:8px 13px;border-radius:8px;font-weight:700;font-size:13px;white-space:nowrap}',
+          '.apk-btn:hover{background:#956000}',
+          '.login{max-width:410px;margin:7vh auto;background:#fff;border-radius:12px;border-top:4px solid #B37400;border-bottom:3px solid #C81E25;padding:24px;box-shadow:0 8px 28px rgba(179,116,0,.10)}',
+          '.hide{display:none!important}.msg{padding:10px 12px;border-radius:6px;margin-bottom:12px;background:#FEF4CC;color:#422900;border:1px solid #E7DCB9;font-size:13px}',
+          '@media(max-width:720px){.wrap{flex-direction:column}.side{width:100%}.nav{flex-direction:row;overflow-x:auto}}',
+          '</style></head><body>',
+          '<div id="topApkBar" class="apk-bar"><strong style="font-size:14px">SMK Bhakti Kencana Ciawi · IFP</strong><a class="apk-btn" href="/download/apk">Unduh Aplikasi APK</a></div>',
+          '<div id="loginBox" class="login"><div style="display:flex;gap:8px;margin-bottom:14px"><a href="/guru" style="flex:1;text-align:center;text-decoration:none;padding:9px 10px;border-radius:8px;background:#FEF4CC;color:#422900;border:1px solid #D9C58F;font-weight:700;font-size:13px">Portal Guru</a><span style="flex:1;text-align:center;padding:9px 10px;border-radius:8px;background:#B37400;color:#fff;font-weight:700;font-size:13px">Admin Sekolah</span></div>',
+          '<h2 style="margin:0 0 4px">IFP SMK BKC Ciawi</h2><p style="margin:0 0 14px;color:#6B5F4D;font-size:13px">AdminLTE · SMK Bhakti Kencana Ciawi. Masukkan API Token Sekolah untuk masuk.</p>',
+          '<div class="row"><input id="tokIn" type="password" placeholder="API Token Sekolah"><button type="button" class="btn btn-sec" id="toggleTokBtn">Lihat</button></div>',
+          '<button class="btn" style="width:100%" id="loginBtn">Masuk Dashboard</button><p id="loginErr" style="color:#C81E25;font-size:13px;margin:10px 0 0"></p></div>',
+          '<div id="appBox" class="wrap hide"><aside class="side"><div class="brand">IFP SMK BKC Ciawi</div><div class="nav">',
+          '<button data-tab="dash" class="active">Dashboard</button><button data-tab="classes">Data Kelas</button>',
+          '<button data-tab="teachers">Guru & Token</button><button data-tab="devices">Panel IFP</button><button data-tab="support">Pesan Guru</button></div></aside>',
+          '<div class="main"><header class="top"><strong id="pageTitle">Dashboard</strong><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">',
+          '<a class="apk-btn" href="/download/apk">Unduh APK</a><button class="btn btn-sec" id="refreshBtn">Refresh</button><button class="btn btn-err" id="logoutBtn">Keluar</button></div></header>',
+          '<main class="content"><div id="flash" class="msg hide"></div>',
+          '<section id="tab-dash"><div class="grid4">',
+          '<div class="kpi c-info"><b id="kPanels">0</b><span>Panel Terdaftar</span></div>',
+          '<div class="kpi c-ok"><b id="kOpen">0</b><span>Panel Terbuka</span></div>',
+          '<div class="kpi c-warn"><b id="kClasses">0</b><span>Data Kelas</span></div>',
+          '<div class="kpi c-err"><b id="kTeachers">0</b><span>Guru Aktif</span></div></div>',
+          '<div class="card"><div class="card-h">Pengumuman Layar Kunci IFP 75"</div><div class="card-b"><div class="row">',
+          '<input id="annIn" placeholder="Info sekolah yang tampil di semua layar kunci IFP..."><button class="btn btn-ok" id="saveAnnBtn">Simpan Info</button></div></div></div>',
+          '<div class="card"><div class="card-h"><span>File Aplikasi Android (APK)</span><span id="apkStatusBadge" class="badge" style="background:#6B5F4D">Memeriksa...</span></div><div class="card-b"><div class="row" style="align-items:center">',
+          '<input id="apkFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-info" id="uploadApkBtn">Unggah APK ke Server</button></div><div id="apkHint" style="font-size:12px;color:#6B5F4D">File APK yang diunggah langsung bisa diunduh lewat tombol "Unduh Aplikasi APK" di bagian atas web.</div></div></div>',
+          '<div class="card"><div class="card-h">Status Panel IFP Terbaru</div><div class="card-b"><table><thead><tr><th>Kelas</th><th>ID</th><th>Status</th><th>Aktif</th></tr></thead><tbody id="dashRows"></tbody></table></div></div></section>',
+          '<section id="tab-classes" class="hide"><div class="card"><div class="card-h">Tambah Data Kelas</div><div class="card-b"><div class="row">',
+          '<input id="clsName" placeholder="Nama Kelas (mis. X Farmasi 1 / Lab Komputer)"><button class="btn btn-ok" id="addClsBtn">Simpan Kelas</button></div>',
+          '<table><thead><tr><th>Nama Kelas</th><th>ID Panel</th><th>Aksi</th></tr></thead><tbody id="clsRows"></tbody></table></div></div></section>',
+          '<section id="tab-teachers" class="hide"><div class="card"><div class="card-h">Daftar Guru & Token Darurat Berjangka</div><div class="card-b"><div class="row">',
+          '<input id="tName" placeholder="Nama Guru"><input id="tTok" placeholder="Token 6 digit (kosong=acak)" maxlength="6"><input id="tTg" placeholder="ID Telegram (opsional)"><select id="tDur" style="padding:9px 11px;border:1px solid #D9C58F;border-radius:6px;font-size:14px"><option value="0">Guru Tetap</option><option value="30">Darurat 30 mnt</option><option value="60">Darurat 1 jam</option><option value="120">Darurat 2 jam</option><option value="240">Darurat 4 jam</option><option value="1440">Darurat 1 hari</option><option value="10080">Darurat 7 hari</option></select><button class="btn btn-ok" id="addTBtn">Simpan / Buat Token</button></div>',
+          '<table><thead><tr><th>Nama Guru</th><th>Status</th><th>Aksi</th></tr></thead><tbody id="tRows"></tbody></table></div></div></section>',
+          '<section id="tab-devices" class="hide"><div class="card"><div class="card-h"><span>Kontrol Jarak Jauh Panel IFP</span><button class="btn btn-err" id="lockAllBtn">Kunci Semua Panel</button></div><div class="card-b">',
+          '<table><thead><tr><th>Kelas</th><th>Status</th><th>Pengguna</th><th>Aksi</th></tr></thead><tbody id="devRows"></tbody></table></div></div></section>',
+          '<section id="tab-support" class="hide"><div class="card"><div class="card-h">Pesan Bantuan Guru (Tersinkron ke Bot Telegram)</div><div class="card-b"><div class="row">',
+          '<input id="supUser" placeholder="Username Guru (mis. busiti)"><input id="supTxt" placeholder="Tulis balasan Admin IT..."><button class="btn btn-ok" id="supSendBtn">Kirim Balasan</button></div>',
+          '<table><thead><tr><th>Waktu</th><th>Guru</th><th>Kelas</th><th>Pengirim</th><th>Pesan</th></tr></thead><tbody id="supRows"></tbody></table></div></div></section>',
+          '</main></div></div><script>',
+          'let apiToken="";const $=id=>document.getElementById(id);',
+          '$("toggleTokBtn").onclick=()=>{const i=$("tokIn");const show=i.type==="password";i.type=show?"text":"password";$("toggleTokBtn").textContent=show?"Tutup":"Lihat";};',
+          'function flash(m){const e=$("flash");e.textContent=m;e.classList.remove("hide");setTimeout(()=>e.classList.add("hide"),5000);}',
+          'async function api(p,opt){const h={"Content-Type":"application/json"};if(apiToken)h["Authorization"]="Bearer "+apiToken;const r=await fetch(p,Object.assign({headers:h},opt||{}));if(r.status===401||r.status===403)throw new Error("Token API Admin salah");return r.json();}',
+          'function cell(tr,txt){const td=document.createElement("td");td.textContent=txt;tr.appendChild(td);return td;}',
+          'function badge(locked){const s=document.createElement("span");s.className="badge";s.style.background=locked?"#C81E25":"#1D63B8";s.textContent=locked?"Terkunci":"Terbuka";return s;}',
+          'function netBadge(online){const s=document.createElement("span");s.className="badge";s.style.marginLeft="6px";s.style.background=online?"#B37400":"#6B5F4D";s.textContent=online?"Online":"Offline";return s;}',
+          'function mkBtn(txt,cls,fn){const b=document.createElement("button");b.className="btn "+cls;b.textContent=txt;b.onclick=fn;return b;}',
+          'async function loadAll(){const [h,d,c,t,s]=await Promise.all([api("/api/health"),api("/api/devices"),api("/api/classes"),api("/api/teachers"),api("/api/support/messages")]);',
+          'if(h&&typeof h.announcement==="string")$("annIn").value=h.announcement;',
+          'if(h){const ab=$("apkStatusBadge");const ok=Boolean(h.apkAvailable);ab.style.background=ok?"#1D63B8":"#6B5F4D";const mb=h.apkSizeBytes>0?(" ("+(h.apkSizeBytes/1048576).toFixed(1)+" MB)"):"";ab.textContent=ok?("Siap Diunduh"+mb):"Belum Diunggah";}',
+          'const devs=d.devices||[],clss=c.classes||[],ts=t.teachers||[],msgs=s.messages||[];',
+          '$("kPanels").textContent=devs.length;$("kOpen").textContent=devs.filter(x=>!x.locked).length;$("kClasses").textContent=clss.length;$("kTeachers").textContent=ts.filter(x=>x.active).length;',
+          'const dr=$("dashRows");dr.textContent="";devs.forEach(x=>{const tr=document.createElement("tr");cell(tr,x.roomName||x.deviceId);cell(tr,x.deviceId);const td=document.createElement("td");td.appendChild(badge(x.locked));td.appendChild(netBadge(x.online));tr.appendChild(td);cell(tr,x.activeTeacherName||"-");dr.appendChild(tr);});',
+          'const cr=$("clsRows");cr.textContent="";clss.forEach(x=>{const tr=document.createElement("tr");cell(tr,x.name);cell(tr,x.id);const td=document.createElement("td");td.appendChild(mkBtn("Hapus","btn-err",async()=>{await api("/api/classes/"+encodeURIComponent(x.id),{method:"DELETE"});flash("Kelas dihapus");loadAll();}));tr.appendChild(td);cr.appendChild(tr);});',
+          'const trw=$("tRows");trw.textContent="";ts.forEach(x=>{const tr=document.createElement("tr");cell(tr,x.name+(x.username?" (@"+x.username+")":"")+(x.telegramUserId?" · TG:"+x.telegramUserId:""));const st=!x.active?"Nonaktif":(x.expiresAtMillis>0?(x.expiresAtMillis<=Date.now()?"Kedaluwarsa":"Berjangka s.d. "+new Date(x.expiresAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"Aktif (Tetap)");cell(tr,st);const td=document.createElement("td");td.appendChild(mkBtn("Hapus","btn-err",async()=>{await api("/api/teachers/"+encodeURIComponent(x.id),{method:"DELETE"});flash("Guru dihapus");loadAll();}));tr.appendChild(td);trw.appendChild(tr);});',
+          'const dvr=$("devRows");dvr.textContent="";devs.forEach(x=>{const tr=document.createElement("tr");cell(tr,x.roomName||x.deviceId);const s=document.createElement("td");s.appendChild(badge(x.locked));s.appendChild(netBadge(x.online));tr.appendChild(s);cell(tr,x.activeTeacherName||"-");const td=document.createElement("td");td.style.display="flex";td.style.gap="6px";td.appendChild(mkBtn("Buka 90m","btn-info",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:90,teacherName:"Admin Web"})});flash("Panel dibuka");loadAll();}));td.appendChild(mkBtn("Kunci","btn-err",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_admin"})});flash("Panel dikunci");loadAll();}));tr.appendChild(td);dvr.appendChild(tr);});',
+          'const sr=$("supRows");sr.textContent="";msgs.slice().reverse().forEach(x=>{const tr=document.createElement("tr");cell(tr,new Date(x.createdAtMillis||Date.now()).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}));const tdG=cell(tr,(x.teacherName||"-")+" (@"+(x.teacherUsername||"-")+")");tdG.style.cursor="pointer";tdG.onclick=()=>{$("supUser").value=x.teacherUsername||"";};cell(tr,x.roomName||"-");cell(tr,x.sender==="admin"?"Admin IT":"Guru");cell(tr,x.text||"");sr.appendChild(tr);});}',
+          'document.querySelectorAll(".nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll(".nav button").forEach(x=>x.classList.remove("active"));b.classList.add("active");const id=b.dataset.tab;$("pageTitle").textContent=b.textContent;["dash","classes","teachers","devices","support"].forEach(k=>$("tab-"+k).classList.toggle("hide",k!==id));});',
+          '$("loginBtn").onclick=async()=>{apiToken=$("tokIn").value.trim();$("loginErr").textContent="";try{await api("/api/teachers");$("topApkBar").classList.add("hide");$("loginBox").classList.add("hide");$("appBox").classList.remove("hide");loadAll();}catch(e){apiToken="";$("loginErr").textContent=e.message;}};',
+          '$("tokIn").addEventListener("keydown",e=>{if(e.key==="Enter")$("loginBtn").click();});',
+          '$("logoutBtn").onclick=()=>{apiToken="";$("tokIn").value="";$("appBox").classList.add("hide");$("topApkBar").classList.remove("hide");$("loginBox").classList.remove("hide");};',
+          '$("refreshBtn").onclick=()=>loadAll();',
+          '$("saveAnnBtn").onclick=async()=>{const text=$("annIn").value.trim();await api("/api/announcement",{method:"POST",body:JSON.stringify({text})});flash("Pengumuman layar IFP diperbarui");loadAll();};',
+          '$("uploadApkBtn").onclick=async()=>{const f=$("apkFileIn").files&&$("apkFileIn").files[0];if(!f){flash("Pilih file .apk terlebih dahulu");return;}const btn=$("uploadApkBtn");btn.disabled=true;btn.textContent="Mengunggah...";try{const h={"Content-Type":"application/octet-stream"};if(apiToken)h["Authorization"]="Bearer "+apiToken;const r=await fetch("/api/apk/upload",{method:"POST",headers:h,body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal unggah APK");$("apkFileIn").value="";flash("APK berhasil diunggah ("+(d.sizeBytes/1048576).toFixed(1)+" MB). Tombol Unduh APK kini aktif!");loadAll();}catch(e){flash("Gagal unggah APK: "+e.message);}finally{btn.disabled=false;btn.textContent="Unggah APK ke Server";}};',
+          '$("addClsBtn").onclick=async()=>{const name=$("clsName").value.trim();if(!name)return;await api("/api/classes",{method:"POST",body:JSON.stringify({name})});$("clsName").value="";flash("Kelas tersimpan");loadAll();};',
+          '$("addTBtn").onclick=async()=>{const mins=Number($("tDur").value||0);const name=$("tName").value.trim()||(mins>0?"Token Darurat ("+mins+"m)":"");if(!name)return;const rawToken=$("tTok").value.replace(/\\D/g,"").slice(0,6);const telegramUserId=$("tTg").value.replace(/\\D/g,"");const expiresAtMillis=mins>0?(Date.now()+mins*60000):0;const r=await api("/api/teachers",{method:"POST",body:JSON.stringify({name,rawToken,telegramUserId,expiresAtMillis})});const u=(r.teachers&&r.teachers[0]&&r.teachers[0].username)||"";$("tName").value="";$("tTok").value="";$("tTg").value="";$("tDur").value="0";flash("Tersimpan: "+name+(u?" (@"+u+")":"")+(r.generatedToken?" · Token: "+r.generatedToken:""));loadAll();};',
+          '$("lockAllBtn").onclick=async()=>{const r=await api("/api/devices/lock-all",{method:"POST",body:JSON.stringify({reason:"web_lock_all"})});flash("Semua panel dikunci ("+(r.lockedCount||0)+" panel)");loadAll();};',
+          '$("supSendBtn").onclick=async()=>{const teacherUsername=$("supUser").value.trim().replace(/^@/,"");const text=$("supTxt").value.trim();if(!teacherUsername||!text)return;await api("/api/support/reply",{method:"POST",body:JSON.stringify({teacherUsername,text})});$("supTxt").value="";flash("Balasan dikirim ke aplikasi Guru @"+teacherUsername);loadAll();};',
+          '</script></body></html>'
+        ].join('');
+
+        const TEACHER_HTML = [
+          '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+          '<title>Portal Guru — IFP SMK Bhakti Kencana Ciawi</title><style>',
+          '*{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}body{margin:0;background:#FFFCF3;color:#1F1A14}',
+          '.shell{max-width:560px;margin:0 auto;padding:16px 14px 36px}',
+          '.hdr{background:#fff;border:1px solid #E7DCB9;border-top:4px solid #B37400;border-bottom:2px solid #C81E25;border-radius:14px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}',
+          '.card{background:#fff;border:1px solid #E7DCB9;border-top:3px solid #B37400;border-radius:14px;padding:16px;margin-bottom:14px;box-shadow:0 6px 20px rgba(179,116,0,.07)}',
+          '.card-title{font-weight:700;font-size:15px;margin:0 0 10px;display:flex;justify-content:space-between;align-items:center;gap:8px}',
+          '.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}',
+          'input,select{width:100%;padding:11px 12px;border:1px solid #D9C58F;border-radius:9px;font-size:15px;background:#fff;color:#1F1A14}',
+          '.btn{padding:11px 14px;border:0;border-radius:9px;cursor:pointer;font-weight:700;font-size:14px;color:#fff;background:#B37400;min-height:44px}',
+          '.btn-gold{background:#B37400}.btn-red{background:#C81E25}.btn-blue{background:#1D63B8}.btn-sec{background:#6B5F4D}',
+          '.badge{display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;color:#fff}',
+          '.msg{padding:10px 12px;border-radius:9px;margin-bottom:12px;background:#FEF4CC;color:#422900;border:1px solid #E7DCB9;font-size:13px}',
+          '.hide{display:none!important}.muted{color:#6B5F4D;font-size:13px}',
+          '.tok-box{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:800;letter-spacing:6px;text-align:center;padding:12px;background:#FFF9E5;border:1px solid #E7DCB9;border-radius:10px;color:#3E2600;margin:8px 0}',
+          '.chat-list{max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin-bottom:10px;padding:4px 0}',
+          '.bub{padding:9px 12px;border-radius:11px;font-size:13px;max-width:88%}',
+          '.bub-t{align-self:flex-end;background:#FEF4CC;border:1px solid #E7DCB9;color:#3E2600}',
+          '.apk-bar{background:#262019;color:#FEF0B5;border-bottom:2px solid #C81E25;padding:9px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}',
+          '.apk-btn{display:inline-flex;align-items:center;gap:6px;text-decoration:none;background:#B37400;color:#fff;padding:8px 13px;border-radius:8px;font-weight:700;font-size:13px;white-space:nowrap}',
+          '.bub-a{align-self:flex-start;background:#EFF5FF;border:1px solid #C6D9F5;color:#133B70}',
+          '</style></head><body>',
+          '<div class="apk-bar"><strong style="font-size:13px">IFP SMK BKC Ciawi</strong><a class="apk-btn" href="/download/apk">Unduh Aplikasi APK</a></div>',
+          '<div class="shell">',
+          '<div id="gLogin" class="card" style="margin-top:3vh"><div style="display:flex;gap:8px;margin-bottom:14px"><span style="flex:1;text-align:center;padding:9px 10px;border-radius:8px;background:#B37400;color:#fff;font-weight:700;font-size:13px">Portal Guru</span><a href="/admin" style="flex:1;text-align:center;text-decoration:none;padding:9px 10px;border-radius:8px;background:#FEF4CC;color:#422900;border:1px solid #D9C58F;font-weight:700;font-size:13px">Admin Sekolah</a></div>',
+          '<h2 style="margin:0 0 4px">Portal Guru IFP</h2><p class="muted" style="margin:0 0 14px">SMK Bhakti Kencana Ciawi · Buka & kunci layar IFP langsung dari browser HP/laptop tanpa install aplikasi.</p>',
+          '<div style="margin-bottom:10px"><input id="gUser" placeholder="Username Guru (mis. busiti)" autocomplete="username"></div>',
+          '<div class="row"><input id="gPass" type="password" placeholder="Password / Token 6 digit" style="flex:1;min-width:160px" autocomplete="current-password"><button type="button" class="btn btn-sec" id="gTogglePass">Lihat</button></div>',
+          '<label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#5D5242;margin:4px 0 14px;cursor:pointer"><input id="gRemember" type="checkbox" checked style="width:18px;height:18px">Ingat saya di browser ini</label>',
+          '<button class="btn btn-gold" style="width:100%" id="gLoginBtn">Masuk Portal Guru</button><p id="gLoginErr" style="color:#C81E25;font-size:13px;margin:10px 0 0"></p></div>',
+          '<div id="gApp" class="hide"><div class="hdr"><div><strong id="gName" style="font-size:16px">Guru</strong><div id="gMeta" class="muted">SMK Bhakti Kencana Ciawi</div></div>',
+          '<div style="display:flex;gap:6px"><button class="btn btn-sec" id="gRefreshBtn" style="padding:8px 11px;font-size:13px">Refresh</button><button class="btn btn-red" id="gLogoutBtn" style="padding:8px 11px;font-size:13px">Keluar</button></div></div>',
+          '<div id="gFlash" class="msg hide"></div>',
+          '<div class="card"><div class="card-title"><span>Kontrol Layar IFP Kelas</span><span id="gStatusBadges"></span></div>',
+          '<label class="muted" style="display:block;margin-bottom:4px">Pilih Kelas / Panel IFP</label><select id="gRoom" style="margin-bottom:10px"></select>',
+          '<div id="gRoomInfo" class="muted" style="margin-bottom:10px">Memuat status panel...</div>',
+          '<label class="muted" style="display:block;margin-bottom:4px">Durasi Mengajar</label><select id="gDur" style="margin-bottom:12px"><option value="45">45 menit (1 JP)</option><option value="90" selected>90 menit (2 JP)</option><option value="120">120 menit</option><option value="0">Manual (Kunci sendiri)</option></select>',
+          '<div class="row" style="margin-bottom:0"><button class="btn btn-gold" style="flex:1" id="gUnlockBtn">Buka Layar IFP</button><button class="btn btn-red" style="flex:1" id="gLockBtn">Selesai Mengajar (Kunci)</button></div></div>',
+          '<div class="card"><div class="card-title"><span>Token Dinamis Saat Ini</span><button class="btn btn-sec" id="gToggleTotp" style="padding:6px 10px;min-height:34px;font-size:12px">Tampilkan</button></div>',
+          '<div id="gTotpCode" class="tok-box">• • • • • •</div><div id="gTotpInfo" class="muted" style="text-align:center">Ketik di layar IFP bila ingin membuka langsung di papan.</div></div>',
+          '<div class="card"><div class="card-title"><span>Chat Bantuan Admin IT (Telegram)</span><span id="gTgBadge" class="badge" style="background:#1D63B8">Tersambung</span></div>',
+          '<div id="gChatList" class="chat-list"><div class="muted">Belum ada percakapan. Kirim pesan jika ada kendala IFP.</div></div>',
+          '<div class="row" style="margin-bottom:0"><input id="gChatIn" placeholder="Tulis kendala untuk Admin IT..." style="flex:1;min-width:160px"><button class="btn btn-blue" id="gChatSend">Kirim</button></div></div>',
+          '</div></div><script>',
+          'const $=id=>document.getElementById(id);const STORE_KEY="ifp_bkc_teacher_sess";',
+          'let sess=null,devs=[],clss=[],showTotp=false,rawTotp="",totpRem=0,pollTmr=null;',
+          'function saveSess(s,rem){try{localStorage.removeItem(STORE_KEY);sessionStorage.removeItem(STORE_KEY);if(s){(rem?localStorage:sessionStorage).setItem(STORE_KEY,JSON.stringify(s));}}catch{}}',
+          'function loadSess(){try{const raw=localStorage.getItem(STORE_KEY)||sessionStorage.getItem(STORE_KEY);return raw?JSON.parse(raw):null;}catch{return null;}}',
+          'function gFlash(m){const e=$("gFlash");e.textContent=m;e.classList.remove("hide");setTimeout(()=>e.classList.add("hide"),5000);}',
+          'async function tApi(p,opt){const h={"Content-Type":"application/json"};if(sess&&sess.token)h["Authorization"]="Bearer "+sess.token;const r=await fetch(p,Object.assign({headers:h},opt||{}));if(r.status===401||r.status===403){logoutTeacher("Sesi habis, silakan masuk lagi.");throw new Error("Sesi habis");}return r.json();}',
+          '$("gTogglePass").onclick=()=>{const i=$("gPass");const s=i.type==="password";i.type=s?"text":"password";$("gTogglePass").textContent=s?"Tutup":"Lihat";};',
+          '$("gPass").addEventListener("keydown",e=>{if(e.key==="Enter")$("gLoginBtn").click();});',
+          '$("gChatIn").addEventListener("keydown",e=>{if(e.key==="Enter")$("gChatSend").click();});',
+          '$("gToggleTotp").onclick=()=>{showTotp=!showTotp;$("gToggleTotp").textContent=showTotp?"Sembunyikan":"Tampilkan";renderTotp();};',
+          'function renderTotp(){$("gTotpCode").textContent=rawTotp?(showTotp?rawTotp.split("").join(" "):"• • • • • •"):"- - - - - -";$("gTotpInfo").textContent=rawTotp?("Berganti dalam "+Math.floor(totpRem/60)+" mnt "+(totpRem%60)+" dtk · Aman dari intipan siswa"):"Token dinamis belum diatur di server.";}',
+          'function mergedRooms(){const m=new Map();devs.forEach(d=>m.set(d.deviceId,{id:d.deviceId,name:d.roomName||d.deviceId,dev:d}));clss.forEach(c=>{if(!m.has(c.id))m.set(c.id,{id:c.id,name:c.name||c.id,dev:null});});return Array.from(m.values());}',
+          'function renderRoomStatus(){const sel=$("gRoom").value;const rooms=mergedRooms();const item=rooms.find(r=>r.id===sel)||rooms[0];const sb=$("gStatusBadges");sb.textContent="";if(!item){$("gRoomInfo").textContent="Belum ada kelas terdaftar. Hubungi Admin IT.";return;}const d=item.dev;const b1=document.createElement("span");b1.className="badge";b1.style.background=(!d||d.locked)?"#C81E25":"#1D63B8";b1.textContent=(!d||d.locked)?"Terkunci":"Terbuka";sb.appendChild(b1);const b2=document.createElement("span");b2.className="badge";b2.style.marginLeft="6px";b2.style.background=(d&&d.online)?"#B37400":"#6B5F4D";b2.textContent=(d&&d.online)?"Online":"Offline";sb.appendChild(b2);if(!d||d.locked){$("gRoomInfo").textContent="Kelas "+item.name+" sedang terkunci. Tekan Buka Layar IFP untuk mulai mengajar.";}else{const rem=d.expiresAtMillis>0?Math.max(0,Math.ceil((d.expiresAtMillis-Date.now())/60000))+" mnt tersisa":"Mode manual";$("gRoomInfo").textContent="Terbuka oleh "+(d.activeTeacherName||"Guru")+" · "+rem;}}',
+          'function renderChat(msgs,tgOk){$("gTgBadge").textContent=tgOk?"Bot Telegram Aktif":"Server Lokal";$("gTgBadge").style.background=tgOk?"#1D63B8":"#6B5F4D";const box=$("gChatList");box.textContent="";if(!msgs.length){const d=document.createElement("div");d.className="muted";d.textContent="Belum ada percakapan. Kirim pesan jika ada kendala IFP.";box.appendChild(d);return;}msgs.forEach(m=>{const b=document.createElement("div");b.className="bub "+(m.sender==="admin"?"bub-a":"bub-t");const h=document.createElement("div");h.style.fontWeight="700";h.style.fontSize="11px";h.style.marginBottom="3px";const tm=new Date(m.createdAtMillis||Date.now()).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});h.textContent=(m.sender==="admin"?(m.senderName||"Admin IT"):"Anda")+" · "+tm;const t=document.createElement("div");t.textContent=m.text||"";b.appendChild(h);b.appendChild(t);box.appendChild(b);});box.scrollTop=box.scrollHeight;}',
+          'async function refreshTeacher(){if(!sess)return;try{const [d,c,tok,sup]=await Promise.all([tApi("/api/devices"),tApi("/api/classes"),tApi("/api/totp/current"),tApi("/api/support/messages")]);devs=d.devices||[];clss=c.classes||[];rawTotp=tok.code||"";totpRem=Number(tok.remainingSeconds||0);const sel=$("gRoom");const prev=sel.value;const rooms=mergedRooms();sel.textContent="";rooms.forEach(r=>{const o=document.createElement("option");o.value=r.id;o.textContent=r.name+" ("+r.id+")";sel.appendChild(o);});if(prev&&rooms.some(r=>r.id===prev))sel.value=prev;renderRoomStatus();renderTotp();renderChat(sup.messages||[],Boolean(sup.telegramConnected));}catch(e){}}',
+          'function enterPortal(s){sess=s;$("gName").textContent=s.name||s.username;$("gMeta").textContent="@"+(s.username||"guru")+" · SMK Bhakti Kencana Ciawi";$("gLogin").classList.add("hide");$("gApp").classList.remove("hide");refreshTeacher();if(pollTmr)clearInterval(pollTmr);pollTmr=setInterval(()=>{if(totpRem>0){totpRem--;renderTotp();}refreshTeacher();},5000);}',
+          'function logoutTeacher(msg){sess=null;saveSess(null,false);if(pollTmr){clearInterval(pollTmr);pollTmr=null;}$("gApp").classList.add("hide");$("gLogin").classList.remove("hide");$("gPass").value="";if(msg)$("gLoginErr").textContent=msg;}',
+          '$("gRoom").onchange=renderRoomStatus;',
+          '$("gRefreshBtn").onclick=()=>{refreshTeacher();gFlash("Status diperbarui");};',
+          '$("gLogoutBtn").onclick=()=>logoutTeacher("");',
+          '$("gLoginBtn").onclick=async()=>{const username=$("gUser").value.trim().replace(/^@/,"");const password=$("gPass").value.trim();const rem=$("gRemember").checked;$("gLoginErr").textContent="";if(!username||!password){$("gLoginErr").textContent="Masukkan username dan password/token guru.";return;}try{const r=await fetch("/api/teachers/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});if(r.status===429){$("gLoginErr").textContent="Terlalu banyak percobaan login. Tunggu 1 menit.";return;}const data=await r.json();if(!data.authenticated||!data.sessionToken){$("gLoginErr").textContent="Username atau password/token guru tidak cocok.";return;}const s={token:data.sessionToken,name:data.teacherName||username,username:data.username||username};saveSess(s,rem);enterPortal(s);}catch(e){$("gLoginErr").textContent="Gagal terhubung ke server sekolah.";}};',
+          '$("gUnlockBtn").onclick=async()=>{const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);if(!item)return;const mins=Number($("gDur").value||90);try{await tApi("/api/devices/"+encodeURIComponent(item.id)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:mins,roomName:item.name,teacherName:sess.name})});gFlash("Layar "+item.name+" berhasil dibuka!");refreshTeacher();}catch(e){}};',
+          '$("gLockBtn").onclick=async()=>{const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);if(!item)return;try{await tApi("/api/devices/"+encodeURIComponent(item.id)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_teacher_lock",roomName:item.name})});gFlash("Selesai mengajar: layar "+item.name+" dikunci kembali.");refreshTeacher();}catch(e){}};',
+          '$("gChatSend").onclick=async()=>{const text=$("gChatIn").value.trim();if(!text)return;const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);try{const r=await tApi("/api/support/messages",{method:"POST",body:JSON.stringify({text,roomName:item?item.name:""})});$("gChatIn").value="";renderChat(r.messages||[],Boolean(r.telegramDelivered));gFlash(r.telegramDelivered?"Pesan terkirim ke Telegram Admin IT":"Pesan tersimpan di Dashboard Admin");}catch(e){}};',
+          'const saved=loadSess();if(saved&&saved.token)enterPortal(saved);',
+          '</script></body></html>'
+        ].join('');
+
+        http.createServer((req, res) => {
+          const url = new URL(req.url, 'http://localhost');
+          const cleanPath = url.pathname.replace(/\/+$/, '') || '/';
+          const SESSION_SIGNING_KEY = crypto.createHash('sha256').update((API_TOKEN || 'bkc') + ':' + (SECRET || 'ifp')).digest();
+          const loginFails = global.__ifpLoginFails || (global.__ifpLoginFails = new Map());
+          function signTeacherSession(teacher) {
+            const payload = Buffer.from(teacher.id + ':' + String(teacher.tokenHash || '').slice(0, 12)).toString('base64url');
+            const sig = crypto.createHmac('sha256', SESSION_SIGNING_KEY).update(payload).digest('base64url').slice(0, 32);
+            return 'bkc_t.' + payload + '.' + sig;
+          }
+          function verifyTeacherSession(authHeader) {
+            const raw = String(authHeader || '').replace(/^Bearer\s+/i, '').trim();
+            if (!raw.startsWith('bkc_t.')) return null;
+            const segs = raw.split('.');
+            if (segs.length !== 3) return null;
+            const expected = crypto.createHmac('sha256', SESSION_SIGNING_KEY).update(segs[1]).digest('base64url').slice(0, 32);
+            if (!safeEqualStr(expected, segs[2])) return null;
+            const decoded = Buffer.from(segs[1], 'base64url').toString('utf8');
+            const [tid, hashPref] = decoded.split(':');
+            const now = Date.now();
+            return state.teachers.find(t => t.id === tid && t.active && (!t.expiresAtMillis || t.expiresAtMillis > now) && safeEqualStr(String(t.tokenHash || '').slice(0, 12), hashPref || '')) || null;
+          }
+
+          if (req.method === 'GET' && (cleanPath === '/' || cleanPath === '/admin')) {
+            res.writeHead(200, {
+              'Content-Type': 'text/html; charset=utf-8',
+              'X-Content-Type-Options': 'nosniff',
+              'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+            });
+            return res.end(ADMIN_HTML);
+          }
+          if (req.method === 'GET' && cleanPath === '/guru') {
+            res.writeHead(200, {
+              'Content-Type': 'text/html; charset=utf-8',
+              'X-Content-Type-Options': 'nosniff',
+              'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+            });
+            return res.end(TEACHER_HTML);
+          }
+          if (req.method === 'GET' && (cleanPath === '/download/apk' || cleanPath === '/apk')) {
+            const info = resolveApkInfo();
+            if (info.externalUrl) {
+              res.writeHead(302, { Location: info.externalUrl });
+              return res.end();
+            }
+            if (info.available && info.filePath) {
+              res.writeHead(200, {
+                'Content-Type': 'application/vnd.android.package-archive',
+                'Content-Disposition': 'attachment; filename="' + info.filename.replace(/[^A-Za-z0-9._-]/g, '_') + '"',
+                'Content-Length': info.sizeBytes,
+                'Cache-Control': 'no-cache'
+              });
+              return fs.createReadStream(info.filePath).pipe(res);
+            }
+            res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+            return res.end('<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>APK Belum Diunggah</title></head><body style="margin:0;background:#FFFCF3;color:#1F1A14;font-family:system-ui,sans-serif;padding:24px"><div style="max-width:460px;margin:10vh auto;background:#fff;border:1px solid #E7DCB9;border-top:4px solid #B37400;border-bottom:3px solid #C81E25;border-radius:14px;padding:22px"><h2 style="margin:0 0 8px">File APK Belum Tersedia</h2><p style="color:#6B5F4D;font-size:14px;line-height:1.5">Admin IT belum mengunggah file APK ke server sekolah. Admin bisa mengunggah langsung melalui <b>Dashboard AdminLTE → File Aplikasi Android (APK)</b> atau menyalin file ke <code>/DATA/AppData/ifp-bkc/IFP-SMK-BKC-Ciawi.apk</code>.</p><div style="display:flex;gap:8px;margin-top:14px"><a href="/guru" style="flex:1;text-align:center;text-decoration:none;background:#B37400;color:#fff;padding:10px;border-radius:8px;font-weight:700;font-size:14px">Ke Portal Guru</a><a href="/admin" style="flex:1;text-align:center;text-decoration:none;background:#1D63B8;color:#fff;padding:10px;border-radius:8px;font-weight:700;font-size:14px">Ke AdminLTE</a></div></div></body></html>');
+          }
+          if (req.method === 'GET' && cleanPath === '/api/health') {
+            const apk = resolveApkInfo();
+            return send(res, 200, { ok: true, server: 'IFP SMK BKC Ciawi', serverTimeMillis: Date.now(), botUsername, announcement: state.announcement || DEFAULT_ANN, apkAvailable: apk.available, apkFilename: apk.filename, apkSizeBytes: apk.sizeBytes });
+          }
+
+          // Teacher username+password login (no Admin API token required — returns least-privilege teacher session token)
+          if (req.method === 'POST' && cleanPath === '/api/teachers/login') {
+            let loginRaw = '';
+            req.on('data', c => { if (loginRaw.length < 4096) loginRaw += c; });
+            return req.on('end', () => {
+              let body = {};
+              try { body = loginRaw ? JSON.parse(loginRaw) : {}; } catch {}
+              const userIn = String(body.username || '').trim().replace(/^@/, '').toLowerCase();
+              const passIn = String(body.password || '').trim();
+              const clientIp = String(req.headers['cf-connecting-ip'] || (req.socket && req.socket.remoteAddress) || 'ip');
+              const rlKey = clientIp + ':' + userIn;
+              const now = Date.now();
+              if (loginFails.size > 500) loginFails.clear();
+              const failInfo = loginFails.get(rlKey);
+              if (failInfo && failInfo.blockedUntil > now) {
+                return send(res, 429, { authenticated: false, error: 'too_many_attempts' });
+              }
+              const matched = state.teachers.find(t => {
+                if (!t.active) return false;
+                if (t.expiresAtMillis && t.expiresAtMillis > 0 && t.expiresAtMillis <= now) return false;
+                const u = String(t.username || slugUsername(t.name)).toLowerCase();
+                const idOk = u === userIn || String(t.name || '').trim().toLowerCase() === userIn;
+                return idOk && safeEqualStr(hashTeacherToken(t.tokenSalt, passIn), t.tokenHash);
+              });
+              if (!matched) {
+                const count = (failInfo ? failInfo.count : 0) + 1;
+                loginFails.set(rlKey, { count, blockedUntil: count >= 5 ? now + 60000 : 0 });
+                return send(res, 200, { authenticated: false });
+              }
+              loginFails.delete(rlKey);
+              return send(res, 200, {
+                authenticated: true,
+                teacherName: matched.name,
+                username: matched.username || slugUsername(matched.name),
+                sessionToken: signTeacherSession(matched),
+                botUsername,
+                totpSecret: SECRET,
+                totpPeriodSeconds: PERIOD,
+                classes: state.classes,
+                teachers: [matched]
+              });
+            });
+          }
+
+          const authHdr = req.headers['authorization'] || '';
+          const isAdminAuth = !API_TOKEN || safeEqualStr('Bearer ' + API_TOKEN, authHdr);
+          const sessionTeacher = !isAdminAuth ? verifyTeacherSession(authHdr) : null;
+          if (!isAdminAuth && !sessionTeacher) {
+            return send(res, 401, { error: 'unauthorized' });
+          }
+
+          const parts = cleanPath.split('/').filter(Boolean);
+          const isTeacherAllowedRoute = (
+            (req.method === 'GET' && (cleanPath === '/api/devices' || cleanPath === '/api/classes' || cleanPath === '/api/support/messages' || cleanPath === '/api/totp/current')) ||
+            (req.method === 'POST' && cleanPath === '/api/support/messages') ||
+            (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'devices' && parts[2] && (parts[3] === 'unlock' || parts[3] === 'lock' || parts[3] === 'qr-unlock'))
+          );
+          if (!isAdminAuth && !isTeacherAllowedRoute) {
+            return send(res, 403, { error: 'admin_only' });
+          }
+
+          if (req.method === 'GET' && cleanPath === '/api/totp/current') {
+            const nowSec = Math.floor(Date.now() / 1000);
+            const step = Math.floor(nowSec / PERIOD);
+            const rem = PERIOD - (nowSec % PERIOD);
+            return send(res, 200, { code: SECRET.length >= 16 ? totp(step) : '', remainingSeconds: rem, periodSeconds: PERIOD });
+          }
+          if (req.method === 'GET' && cleanPath === '/api/support/messages') {
+            if (sessionTeacher) {
+              const myUser = String(sessionTeacher.username || slugUsername(sessionTeacher.name)).toLowerCase();
+              const mine = state.supportMessages.filter(m => String(m.teacherUsername || '').toLowerCase() === myUser);
+              return send(res, 200, { messages: mine, telegramConnected: Boolean(TG_TOKEN && ADMIN_IDS.size > 0) });
+            }
+            return send(res, 200, { messages: state.supportMessages, telegramConnected: Boolean(TG_TOKEN && ADMIN_IDS.size > 0) });
+          }
+          if (req.method === 'GET' && cleanPath === '/api/devices') {
+            return send(res, 200, { devices: Object.keys(state.devices).map(k => getDevice(k)) });
+          }
+          if (req.method === 'GET' && cleanPath === '/api/classes') {
+            return send(res, 200, { classes: state.classes });
+          }
+          if (req.method === 'DELETE' && parts[0] === 'api' && parts[1] === 'classes' && parts[2]) {
+            state.classes = state.classes.filter(c => c.id !== parts[2]); saveState();
+            return send(res, 200, { classes: state.classes });
+          }
+          if (req.method === 'GET' && cleanPath === '/api/teachers') {
+            return send(res, 200, { teachers: state.teachers });
+          }
+          if (req.method === 'DELETE' && parts[0] === 'api' && parts[1] === 'teachers' && parts[2]) {
+            state.teachers = state.teachers.filter(t => t.id !== parts[2]); saveState();
+            return send(res, 200, { teachers: state.teachers });
+          }
+
+          if (req.method === 'POST' && cleanPath === '/api/apk/upload') {
+            const MAX_APK = 80 * 1024 * 1024;
+            const tmpPath = APK_FILE + '.uploading';
+            let total = 0;
+            let headerChecked = false;
+            let aborted = false;
+            try { fs.mkdirSync(path.dirname(APK_FILE), { recursive: true }); } catch {}
+            const ws = fs.createWriteStream(tmpPath);
+            function failUpload(code, err) {
+              if (aborted) return;
+              aborted = true;
+              ws.destroy();
+              try { fs.unlinkSync(tmpPath); } catch {}
+              send(res, code, { ok: false, error: err });
+            }
+            req.on('data', chunk => {
+              if (aborted) return;
+              if (!headerChecked) {
+                headerChecked = true;
+                if (chunk.length < 2 || chunk[0] !== 0x50 || chunk[1] !== 0x4b) {
+                  return failUpload(400, 'File bukan APK Android yang valid');
+                }
+              }
+              total += chunk.length;
+              if (total > MAX_APK) return failUpload(413, 'Ukuran APK melebihi batas 80 MB');
+              ws.write(chunk);
+            });
+            req.on('end', () => {
+              if (aborted) return;
+              ws.end(() => {
+                if (total < 1024) return failUpload(400, 'File APK terlalu kecil / kosong');
+                try {
+                  fs.renameSync(tmpPath, APK_FILE);
+                  send(res, 200, { ok: true, filename: path.basename(APK_FILE), sizeBytes: total });
+                } catch {
+                  failUpload(500, 'Gagal menyimpan file APK di server');
+                }
+              });
+            });
+            req.on('error', () => failUpload(500, 'Koneksi unggah terputus'));
+            return;
+          }
+
+          let raw = '';
+          req.on('data', c => raw += c);
+          req.on('end', () => {
+            let body = {};
+            try { body = raw ? JSON.parse(raw) : {}; } catch {}
+
+            if (req.method === 'POST' && cleanPath === '/api/classes') {
+              const name = String(body.name || '').trim();
+              if (name) {
+                const id = slugClassId(body.id || name);
+                const idx = state.classes.findIndex(c => c.id === id);
+                if (idx >= 0) state.classes[idx] = { id, name }; else state.classes.unshift({ id, name });
+                saveState();
+              }
+              return send(res, 200, { classes: state.classes });
+            }
+            if (req.method === 'POST' && cleanPath === '/api/pair') {
+              const name = String(body.className || 'X Farmasi 1').trim();
+              const id = slugClassId(name);
+              if (!state.classes.some(c => c.id === id)) state.classes.unshift({ id, name });
+              markDeviceHeartbeat(getDevice(id, name));
+              saveState();
+              return send(res, 200, { paired: true, deviceId: id, roomName: name, totpSecret: SECRET, totpPeriodSeconds: PERIOD, botUsername, classes: state.classes, teachers: state.teachers });
+            }
+            if (req.method === 'POST' && cleanPath === '/api/teachers') {
+              let entry = body;
+              let generatedToken = '';
+              if (!entry.tokenHash) {
+                const name = String(entry.name || '').trim();
+                if (!name) return send(res, 400, { error: 'name_required' });
+                const cleanTok = String(entry.rawToken || '').replace(/\D/g, '');
+                generatedToken = cleanTok.length === 6 ? cleanTok : String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+                const salt = crypto.randomBytes(12).toString('hex');
+                const username = String(entry.username || '').trim().toLowerCase() || slugUsername(name);
+                entry = { id: entry.id || ('t_' + crypto.randomBytes(4).toString('hex')), name, username, telegramUserId: String(entry.telegramUserId || ''), tokenSalt: salt, tokenHash: hashTeacherToken(salt, generatedToken), active: true, expiresAtMillis: Number(entry.expiresAtMillis || 0) };
+              }
+              const idx = state.teachers.findIndex(t => t.id === entry.id);
+              if (idx >= 0) state.teachers[idx] = entry; else state.teachers.unshift(entry);
+              saveState();
+              return send(res, 200, { teachers: state.teachers, generatedToken });
+            }
+            if (req.method === 'POST' && cleanPath === '/api/alerts') {
+              const list = Array.isArray(body.alerts) ? body.alerts : [];
+              for (const a of list) {
+                if (a && a.deviceId) markDeviceHeartbeat(getDevice(a.deviceId, a.roomName));
+                notifyAdmins(formatAlertMsg(a));
+              }
+              return send(res, 200, { accepted: list.length });
+            }
+            if (req.method === 'POST' && cleanPath === '/api/support/messages') {
+              const msgText = String(body.text || '').trim().slice(0, 500);
+              if (!msgText) return send(res, 400, { ok: false, error: 'empty_message' });
+              const tName = sessionTeacher ? sessionTeacher.name : String(body.teacherName || 'Guru').trim().slice(0, 80);
+              const tUser = sessionTeacher
+                ? String(sessionTeacher.username || slugUsername(sessionTeacher.name)).toLowerCase()
+                : slugUsername(body.teacherUsername || tName);
+              const room = String(body.roomName || '').trim().slice(0, 60);
+              const entry = appendSupportMessage({
+                id: 'm_' + crypto.randomBytes(5).toString('hex'),
+                teacherName: tName,
+                teacherUsername: tUser,
+                roomName: room,
+                sender: 'teacher',
+                senderName: tName,
+                text: msgText,
+                createdAtMillis: Date.now()
+              });
+              const telegramDelivered = Boolean(TG_TOKEN && ADMIN_IDS.size > 0);
+              if (telegramDelivered) {
+                const tgBody =
+                  '📩 PESAN BANTUAN GURU\n' +
+                  '👤 Guru: ' + tName + ' (@' + tUser + ')\n' +
+                  (room ? '🏫 Kelas: ' + room + '\n' : '') +
+                  '💬 Pesan: ' + msgText + '\n\n' +
+                  '↩️ Balas langsung pesan ini (Swipe Reply) atau ketik:\n/balas ' + tUser + ' <pesan balasan>';
+                notifyAdmins(tgBody);
+              }
+              const thread = state.supportMessages.filter(m => String(m.teacherUsername || '').toLowerCase() === tUser);
+              return send(res, 200, { ok: true, telegramDelivered, message: entry, messages: thread });
+            }
+            if (req.method === 'POST' && cleanPath === '/api/support/reply') {
+              const targetUser = String(body.teacherUsername || '').trim().replace(/^@/, '').toLowerCase();
+              const replyText = String(body.text || '').trim().slice(0, 500);
+              if (!targetUser || !replyText) return send(res, 400, { ok: false, error: 'invalid_reply' });
+              const matchedT = state.teachers.find(t => String(t.username || slugUsername(t.name)).toLowerCase() === targetUser);
+              const tName = matchedT ? matchedT.name : targetUser;
+              const entry = appendSupportMessage({
+                id: 'm_' + crypto.randomBytes(5).toString('hex'),
+                teacherName: tName,
+                teacherUsername: targetUser,
+                roomName: '',
+                sender: 'admin',
+                senderName: 'Admin IT (Web)',
+                text: replyText,
+                createdAtMillis: Date.now()
+              });
+              return send(res, 200, { ok: true, message: entry });
+            }
+            if (req.method === 'POST' && cleanPath === '/api/announcement') {
+              const txt = String(body.text || '').trim().slice(0, 200);
+              state.announcement = txt || DEFAULT_ANN;
+              saveState();
+              return send(res, 200, { ok: true, announcement: state.announcement });
+            }
+            if (req.method === 'POST' && cleanPath === '/api/devices/lock-all') {
+              const keys = Object.keys(state.devices);
+              for (const k of keys) {
+                const d = state.devices[k];
+                d.locked = true; d.expiresAtMillis = 0; d.activeTeacherName = ''; d.updatedAtMillis = Date.now(); d.source = String(body.reason || 'remote_lock');
+              }
+              saveState();
+              notifyAdmins('🔒 Darurat: Semua panel IFP (' + keys.length + ') berhasil dikunci.');
+              return send(res, 200, { lockedCount: keys.length });
+            }
+            if (parts[0] === 'api' && parts[1] === 'devices' && parts[2]) {
+              const dev = getDevice(parts[2], body.roomName);
+              if (req.method === 'GET' && parts[3] === 'status') {
+                markDeviceHeartbeat(dev);
+                return send(res, 200, Object.assign({}, dev, { announcement: state.announcement || DEFAULT_ANN }));
+              }
+              if (req.method === 'POST' && parts[3] === 'verify') {
+                markDeviceHeartbeat(dev);
+                const matchedTeacher = verifyTeacherRoster(body.token);
+                const validTotp = !matchedTeacher && verifyTotp(body.token);
+                if (matchedTeacher || validTotp) {
+                  const mins = Math.max(0, Number(body.durationMinutes || 0));
+                  const actor = matchedTeacher ? matchedTeacher.name : 'Token Dinamis';
+                  dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'online_token'; dev.activeTeacherName = actor;
+                  saveState();
+                  notifyAdmins('🔓 [' + dev.roomName + '] Dibuka oleh ' + actor + (mins > 0 ? ' (' + mins + ' mnt)' : ''));
+                  return send(res, 200, { unlocked: true, teacherName: actor, expiresAtMillis: dev.expiresAtMillis });
+                }
+                return send(res, 200, { unlocked: false, reason: 'invalid_token', expiresAtMillis: 0 });
+              }
+              if (req.method === 'POST' && parts[3] === 'qr-unlock') {
+                if (!verifyQrSignature(dev.deviceId, body.timeSlot, body.signatureHex)) {
+                  return send(res, 403, { error: 'invalid_or_expired_qr' });
+                }
+                const mins = Math.max(0, Number(body.durationMinutes || 90));
+                const actor = sessionTeacher ? sessionTeacher.name : String(body.teacherName || 'Guru (Scan QR)');
+                dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'qr_scan'; dev.activeTeacherName = actor;
+                saveState();
+                notifyAdmins('🔓 [' + dev.roomName + '] Dibuka via Scan QR oleh ' + actor);
+                return send(res, 200, dev);
+              }
+              if (req.method === 'POST' && parts[3] === 'unlock') {
+                const mins = Math.max(0, Number(body.durationMinutes || 0));
+                const actor = sessionTeacher ? sessionTeacher.name : String(body.teacherName || 'Guru (Remote)');
+                dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'remote_teacher'; dev.activeTeacherName = actor;
+                saveState();
+                notifyAdmins('🔓 [' + dev.roomName + '] Dibuka jarak jauh oleh ' + actor);
+                return send(res, 200, dev);
+              }
+              if (req.method === 'POST' && parts[3] === 'lock') {
+                const actor = sessionTeacher ? sessionTeacher.name : '';
+                dev.locked = true; dev.expiresAtMillis = 0; dev.activeTeacherName = ''; dev.updatedAtMillis = Date.now(); dev.source = String(body.reason || 'remote_lock');
+                saveState();
+                notifyAdmins('🔒 [' + dev.roomName + '] Layar dikunci' + (actor ? ' oleh ' + actor : ' (' + dev.source + ')'));
+                return send(res, 200, dev);
+              }
+            }
+            send(res, 404, { error: 'not_found' });
+          });
+        }).listen(PORT, '0.0.0.0', () => console.log('IFP SMK BKC Ciawi CasaOS Server listening on :' + PORT));
+        """.trimIndent()
+    }
+
+    fun buildCloudflareTunnelGuide(): String = """
+=== PANDUAN DEPLOY IFP SMK BKC CIAWI DI SERVERBKC (PUTTY) ===
+Target Server : adminbkc@192.168.30.2 (Ubuntu + CasaOS)
+Port Khusus   : 8788 (AMAN, tidak bentrok port 80 CasaOS & port 8787 bkc-admin)
+Subdomain     : https://ifp.adminbkc.web.id
+RAM Container : Ringan (~35-50 MB, batas maksimal 192 MB)
+
+--- LANGKAH 1: JALANKAN CONTAINER IFP-BKC DI CASAOS ---
+# Login lewat PuTTY ke adminbkc@192.168.30.2 lalu jalankan:
+mkdir -p /DATA/AppData/ifp-bkc
+cd /DATA/AppData/ifp-bkc
+nano docker-compose.yml
+# (Paste isi docker-compose.yml dari tombol "Salin docker-compose.yml CasaOS", lalu Ctrl+O, Enter, Ctrl+X)
+
+docker compose up -d
+# Cek status & uji lokal:
+curl http://127.0.0.1:8788/api/health
+
+--- LANGKAH 2: TAMBAH SUBDOMAIN KE CLOUDFLARE TUNNEL (serverbkc) ---
+# 1. Buat DNS CNAME otomatis untuk ifp.adminbkc.web.id:
+cloudflared tunnel route dns serverbkc ifp.adminbkc.web.id
+
+# 2. Edit config tunnel:
+sudo nano /etc/cloudflared/config.yml
+
+# Tambahkan 2 baris ini SEBELUM baris "- service: http_status:404":
+  - hostname: ifp.adminbkc.web.id
+    service: http://127.0.0.1:8788
+
+# (Biarkan server.adminbkc.web.id -> port 80 dan mikrotik.adminbkc.web.id -> port 8787 tetap utuh!)
+
+# 3. Validasi & restart cloudflared:
+sudo cloudflared tunnel ingress validate
+sudo systemctl restart cloudflared
+sudo systemctl status cloudflared --no-pager
+
+--- LANGKAH 3: AKTIFKAN BOT TELEGRAM (OPSIONAL, SANGAT DISARANKAN) ---
+# 1. Buka Telegram -> cari @BotFather -> ketik /newbot -> beri nama (misal: IFP SMK BKC Ciawi) & username (akhiran Bot).
+# 2. Salin HTTP API Token dari @BotFather, lalu masukkan ke docker-compose.yml bagian:
+#    TELEGRAM_BOT_TOKEN: "123456:ABC-DEF..."
+#    ADMIN_CHAT_IDS: "ID_TELEGRAM_ADMIN"  (ketik /id ke bot Anda untuk lihat angka ID-nya)
+# 3. Jalankan ulang container di PuTTY:
+cd /DATA/AppData/ifp-bkc && docker compose up -d
+# Perintah Bot Telegram:
+# - Admin: /status, /token, /buka <ID>, /kunci <ID>, /kunci_semua, /tambah_kelas, /tambah_guru, /tamu, /guru
+# - Guru terdaftar (ID TG diisi di Admin): /status, /token, /buka <ID>, /kunci <ID>, + Scan QR kamera HP!
+
+--- LANGKAH 4: AKSES GURU & ADMIN (APK ATAU WEB BROWSER!) ---
+- Aplikasi APK otomatis terhubung ke https://ifp.adminbkc.web.id (cadangan LAN 192.168.30.2:8788).
+- Portal Web Guru (HP/iPhone/Laptop tanpa install APK) : https://ifp.adminbkc.web.id/guru
+- Web AdminLTE PC (Admin Sekolah) : https://ifp.adminbkc.web.id/admin
+    """.trimIndent()
+
+    fun buildOneClickPuttyInstaller(
+        totpSecret: String,
+        totpPeriodSeconds: Int,
+        apiToken: String
+    ): String {
+        val compose = buildDockerCompose(totpSecret, totpPeriodSeconds, apiToken)
+        return """
+#!/usr/bin/env bash
+set -e
+echo "=== 1/4 Menyiapkan container ifp-bkc di port 8788 ==="
+mkdir -p /DATA/AppData/ifp-bkc
+cat << 'EOF_IFP_COMPOSE' > /DATA/AppData/ifp-bkc/docker-compose.yml
+$compose
+EOF_IFP_COMPOSE
+
+cd /DATA/AppData/ifp-bkc
+docker compose up -d
+sleep 2
+curl -fsS http://127.0.0.1:8788/api/health && echo ""
+
+echo "=== 2/4 Membuat DNS Cloudflare Tunnel ifp.adminbkc.web.id ==="
+cloudflared tunnel route dns serverbkc ifp.adminbkc.web.id || true
+
+echo "=== 3/4 Menambahkan ingress port 8788 ke /etc/cloudflared/config.yml ==="
+sudo cp /etc/cloudflared/config.yml /etc/cloudflared/config.yml.bak.$(date +%Y%m%d%H%M%S)
+if ! grep -q "ifp.adminbkc.web.id" /etc/cloudflared/config.yml; then
+  sudo python3 -c "
+p='/etc/cloudflared/config.yml'
+txt=open(p).read()
+rule='  - hostname: ifp.adminbkc.web.id\n    service: http://127.0.0.1:8788\n'
+needle='  - service: http_status:404'
+assert needle in txt, 'Baris fallback http_status:404 tidak ditemukan'
+open(p,'w').write(txt.replace(needle, rule + needle, 1))
+"
+fi
+
+echo "=== 4/4 Validasi & restart cloudflared ==="
+sudo cloudflared tunnel ingress validate
+sudo systemctl restart cloudflared
+sleep 2
+curl -fsS https://ifp.adminbkc.web.id/api/health && echo ""
+echo "SELESAI! Server IFP SMK BKC Ciawi aktif di https://ifp.adminbkc.web.id (port 8788)"
+        """.trimIndent()
+    }
+
+    fun buildTelegramBotSetupSnippet(): String = """
+# 1. Buat bot di Telegram: cari @BotFather -> /newbot -> salin token bot.
+# 2. Kirim /id ke bot Anda (setelah container jalan) untuk dapat angka ADMIN_CHAT_IDS.
+# 3. Jalankan perintah ini di PuTTY (ganti TOKEN_BOT dan ID_ADMIN Anda):
+sed -i 's/TELEGRAM_BOT_TOKEN: ""/TELEGRAM_BOT_TOKEN: "TEMPEL_TOKEN_BOT_DISINI"/' /DATA/AppData/ifp-bkc/docker-compose.yml
+sed -i 's/ADMIN_CHAT_IDS: ""/ADMIN_CHAT_IDS: "TEMPEL_ID_TELEGRAM_ADMIN_DISINI"/' /DATA/AppData/ifp-bkc/docker-compose.yml
+cd /DATA/AppData/ifp-bkc && docker compose up -d
+    """.trimIndent()
+}

@@ -1,0 +1,253 @@
+package com.example.data
+
+import com.squareup.moshi.JsonClass
+
+const val DEFAULT_SCHOOL_SERVER_URL = "https://ifp.adminbkc.web.id"
+const val DEFAULT_LAN_FALLBACK_URL = "http://192.168.30.2:8788"
+const val DEFAULT_SCHOOL_ANNOUNCEMENT = "Selamat datang di SMK Bhakti Kencana Ciawi · Jaga kebersihan & ketertiban kelas."
+
+enum class AppRole {
+    IFP,
+    TEACHER
+}
+
+enum class UnlockSource {
+    ONLINE_CASAOS,
+    OFFLINE_TOTP,
+    TEACHER_TOKEN_OFFLINE,
+    QR_SCAN,
+    ADMIN
+}
+
+enum class ConnectionState {
+    NOT_CONFIGURED,
+    CHECKING,
+    ONLINE,
+    OFFLINE
+}
+
+@JsonClass(generateAdapter = true)
+data class ClassRoomEntry(
+    val id: String = "",
+    val name: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class TeacherEntry(
+    val id: String = "",
+    val name: String = "",
+    val username: String = "",
+    val telegramUserId: String = "",
+    val tokenSalt: String = "",
+    val tokenHash: String = "",
+    val active: Boolean = true,
+    val expiresAtMillis: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class SecurityAlertEvent(
+    val id: String = "",
+    val deviceId: String = "",
+    val roomName: String = "",
+    val type: String = "",
+    val actorName: String = "",
+    val detail: String = "",
+    val occurredAtMillis: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminTodoItem(
+    val id: String = "",
+    val title: String = "",
+    val subtitle: String = "",
+    val done: Boolean = false
+)
+
+data class AppConfig(
+    val isSetupComplete: Boolean = false,
+    val role: AppRole = AppRole.IFP,
+    val deviceId: String = "X-FARMASI-1",
+    val roomName: String = "X Farmasi 1",
+    val casaOsUrl: String = DEFAULT_SCHOOL_SERVER_URL,
+    val casaOsApiToken: String = "",
+    val teacherSessionToken: String = "",
+    val telegramBotUsername: String = "",
+    val totpSecret: String = "",
+    val totpPeriodSeconds: Int = 900,
+    val defaultSessionMinutes: Int = 90,
+    val lockOnScreenOff: Boolean = true,
+    val adminPinSalt: String = "",
+    val adminPinHash: String = "",
+    val isLocked: Boolean = true,
+    val unlockExpiresAtMillis: Long = 0L,
+    val unlockSource: UnlockSource = UnlockSource.OFFLINE_TOTP,
+    val activeTeacherName: String = "",
+    val loggedInTeacherName: String = "",
+    val loggedInTeacherUsername: String = "",
+    val rememberTeacherLogin: Boolean = true,
+    val rememberedTeacherUsername: String = "",
+    val failedAttempts: Int = 0,
+    val cooldownUntilMillis: Long = 0L,
+    val classRooms: List<ClassRoomEntry> = emptyList(),
+    val teachers: List<TeacherEntry> = emptyList(),
+    val pendingAlerts: List<SecurityAlertEvent> = emptyList(),
+    val adminTodos: List<AdminTodoItem> = emptyList(),
+    val schoolAnnouncement: String = DEFAULT_SCHOOL_ANNOUNCEMENT
+)
+
+@JsonClass(generateAdapter = true)
+data class HealthResponse(
+    val ok: Boolean = false,
+    val server: String? = null,
+    val serverTimeMillis: Long? = null,
+    val botUsername: String? = null,
+    val announcement: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class ClassesListResponse(
+    val classes: List<ClassRoomEntry> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class PairRequest(
+    val className: String
+)
+
+@JsonClass(generateAdapter = true)
+data class PairResponse(
+    val paired: Boolean = false,
+    val deviceId: String = "",
+    val roomName: String = "",
+    val totpSecret: String = "",
+    val totpPeriodSeconds: Int = 900,
+    val botUsername: String = "",
+    val classes: List<ClassRoomEntry> = emptyList(),
+    val teachers: List<TeacherEntry> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class DeviceStatusDto(
+    val deviceId: String = "",
+    val roomName: String? = null,
+    val locked: Boolean = true,
+    val expiresAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+    val source: String? = null,
+    val activeTeacherName: String? = null,
+    val announcement: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class DevicesListResponse(
+    val devices: List<DeviceStatusDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class TeachersListResponse(
+    val teachers: List<TeacherEntry> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class VerifyTokenRequest(
+    val token: String,
+    val durationMinutes: Int,
+    val roomName: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class VerifyTokenResponse(
+    val unlocked: Boolean = false,
+    val reason: String? = null,
+    val teacherName: String? = null,
+    val expiresAtMillis: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class QrUnlockRequest(
+    val timeSlot: Long,
+    val signatureHex: String,
+    val durationMinutes: Int,
+    val teacherName: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteUnlockRequest(
+    val durationMinutes: Int,
+    val roomName: String? = null,
+    val teacherName: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteLockRequest(
+    val reason: String = "teacher_lock",
+    val roomName: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class AlertsBatchRequest(
+    val alerts: List<SecurityAlertEvent>
+)
+
+@JsonClass(generateAdapter = true)
+data class AlertsBatchResponse(
+    val accepted: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class LockAllResponse(
+    val lockedCount: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class TeacherLoginRequest(
+    val username: String,
+    val password: String
+)
+
+@JsonClass(generateAdapter = true)
+data class TeacherLoginResponse(
+    val authenticated: Boolean = false,
+    val teacherName: String = "",
+    val username: String = "",
+    val sessionToken: String = "",
+    val botUsername: String = "",
+    val totpSecret: String = "",
+    val totpPeriodSeconds: Int = 900,
+    val classes: List<ClassRoomEntry> = emptyList(),
+    val teachers: List<TeacherEntry> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class SupportMessageDto(
+    val id: String = "",
+    val teacherName: String = "",
+    val teacherUsername: String = "",
+    val roomName: String = "",
+    val sender: String = "teacher", // "teacher" or "admin"
+    val senderName: String = "",
+    val text: String = "",
+    val createdAtMillis: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class SupportMessagesResponse(
+    val messages: List<SupportMessageDto> = emptyList(),
+    val telegramConnected: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class SendSupportMessageRequest(
+    val text: String,
+    val roomName: String = "",
+    val teacherName: String = "",
+    val teacherUsername: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class SendSupportMessageResponse(
+    val ok: Boolean = false,
+    val telegramDelivered: Boolean = false,
+    val message: SupportMessageDto? = null,
+    val messages: List<SupportMessageDto> = emptyList()
+)

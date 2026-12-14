@@ -1,0 +1,80 @@
+name: Build APK IFP SMK BKC Ciawi
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
+
+      - name: Prepare debug.keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -keypass android \
+                -alias androiddebugkey \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=SMK BKC Ciawi,O=SMK Bhakti Kencana Ciawi,C=ID"
+            fi
+          fi
+
+      - name: Setup Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Prepare clean APK filename
+        run: |
+          mkdir -p release-apk
+          cp app/build/outputs/apk/debug/app-debug.apk release-apk/IFP-SMK-BKC-Ciawi.apk
+          ls -lh release-apk/IFP-SMK-BKC-Ciawi.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IFP-SMK-BKC-Ciawi-APK
+          path: release-apk/IFP-SMK-BKC-Ciawi.apk
+          retention-days: 30
+
+      - name: Publish direct APK download on GitHub Release (latest)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest release-apk/IFP-SMK-BKC-Ciawi.apk --clobber
+          else
+            gh release create latest release-apk/IFP-SMK-BKC-Ciawi.apk \
+              --title "IFP SMK BKC Ciawi (Latest APK)" \
+              --notes "APK siap install untuk Panel IFP 75 inci, HP Guru, dan Admin SMK Bhakti Kencana Ciawi."
+          fi

@@ -1,0 +1,1630 @@
+package com.example.ui.screens
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Class
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WifiFind
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.casaos.CasaOsTemplates
+import com.example.data.AppRole
+import com.example.data.ClassRoomEntry
+import com.example.data.ConnectionState
+import com.example.data.TeacherEntry
+import com.example.kiosk.KioskController
+import com.example.security.TotpEngine
+import com.example.ui.IfpGuardUiState
+import com.example.ui.admin.AdminLteCard
+import com.example.ui.admin.AdminLteSection
+import com.example.ui.admin.AdminLteSidebar
+import com.example.ui.admin.AdminLteSmallBox
+import com.example.ui.admin.AdminLteTopBar
+import com.example.ui.components.TeacherRosterCard
+import com.example.ui.theme.AdminLteBorder
+import com.example.ui.theme.AdminLteCanvasBg
+import com.example.ui.theme.AdminLteDanger
+import com.example.ui.theme.AdminLteInfo
+import com.example.ui.theme.AdminLteInk
+import com.example.ui.theme.AdminLteMuted
+import com.example.ui.theme.AdminLteNeutralPillBg
+import com.example.ui.theme.AdminLteSidebarActive
+import com.example.ui.theme.AdminLteSuccess
+import com.example.ui.theme.AdminLteSuccessPillBg
+import com.example.ui.theme.AdminLteTheme
+import com.example.ui.theme.AdminLteWarning
+import com.example.ui.theme.MonoFontFamily
+import kotlinx.coroutines.launch
+
+@Composable
+fun AdminSettingsScreen(
+    uiState: IfpGuardUiState,
+    onGenerateFreshSecret: () -> String,
+    onTestConnection: (String, String) -> Unit,
+    onAddClassRoom: (String) -> Unit,
+    onDeleteClassRoom: (ClassRoomEntry) -> Unit,
+    onSelectActiveClassRoom: (ClassRoomEntry) -> Unit,
+    onSyncClassesFromServer: () -> Unit,
+    onImportClassesUri: (Uri) -> Unit,
+    onAddTeacher: (name: String, username: String, telegramUserId: String, guestMinutes: Int) -> Unit,
+    onImportTeachersUri: (Uri) -> Unit,
+    onDismissImportedSummary: () -> Unit,
+    onRotateTeacherToken: (TeacherEntry) -> Unit,
+    onDeleteTeacher: (TeacherEntry) -> Unit,
+    onSyncTeachersFromServer: () -> Unit,
+    onDismissIssuedToken: () -> Unit,
+    onSetLockOnScreenOff: (Boolean) -> Unit,
+    onLockAllPanels: () -> Unit,
+    onCreateEmergencyGuestToken: (durationMinutes: Int) -> Unit,
+    onToggleAdminTodo: (String) -> Unit,
+    onAddAdminTodo: (String) -> Unit,
+    onDeleteAdminTodo: (String) -> Unit,
+    onMarkAdminTodoDone: (String) -> Unit,
+    onChangeAdminPinQuick: (String) -> Unit,
+    onCleanDummyTeachersQuick: () -> Unit,
+    onReleaseKioskMaintenance: () -> Unit,
+    onReapplyKioskHardening: () -> Unit,
+    onSave: (
+        role: AppRole,
+        deviceId: String,
+        roomName: String,
+        casaOsUrl: String,
+        casaOsApiToken: String,
+        telegramBotUsername: String,
+        totpSecret: String,
+        totpPeriodSeconds: Int,
+        defaultSessionMinutes: Int,
+        newAdminPin: String?
+    ) -> Unit,
+    onBack: () -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    BackHandler(enabled = true) { onBack() }
+
+    val excelMimeTypes = remember {
+        arrayOf(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "text/csv",
+            "text/comma-separated-values",
+            "application/octet-stream"
+        )
+    }
+
+    val importClassesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportClassesUri(uri)
+    }
+
+    val importTeachersLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportTeachersUri(uri)
+    }
+
+    AdminLteTheme {
+        var selectedSection by remember { mutableStateOf(AdminLteSection.DASHBOARD) }
+        val drawerState = rememberDrawerState(DrawerValue.Closed)
+        val scope = rememberCoroutineScope()
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(AdminLteCanvasBg)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        ) {
+            val isWide = maxWidth >= 820.dp
+
+            val contentBody: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(AdminLteCanvasBg)
+                ) {
+                    AdminLteTopBar(
+                        sectionTitle = selectedSection.label,
+                        showMenuButton = !isWide,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onExitAdmin = onBack
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        when (selectedSection) {
+                            AdminLteSection.DASHBOARD -> {
+                                AdminDashboardTab(
+                                    uiState = uiState,
+                                    isWide = isWide,
+                                    onSelectActiveClassRoom = onSelectActiveClassRoom,
+                                    onLockAllPanels = onLockAllPanels,
+                                    onCreateEmergencyGuestToken = onCreateEmergencyGuestToken,
+                                    onToggleAdminTodo = onToggleAdminTodo,
+                                    onAddAdminTodo = onAddAdminTodo,
+                                    onDeleteAdminTodo = onDeleteAdminTodo,
+                                    onMarkAdminTodoDone = onMarkAdminTodoDone,
+                                    onChangeAdminPinQuick = onChangeAdminPinQuick,
+                                    onCleanDummyTeachersQuick = onCleanDummyTeachersQuick,
+                                    onDismissIssuedToken = onDismissIssuedToken,
+                                    onShowMessage = onShowMessage,
+                                    onQuickSwitchRole = { newRole ->
+                                        val cfg = uiState.config
+                                        onSave(
+                                            newRole,
+                                            cfg.deviceId,
+                                            cfg.roomName,
+                                            cfg.casaOsUrl,
+                                            cfg.casaOsApiToken,
+                                            cfg.telegramBotUsername,
+                                            cfg.totpSecret,
+                                            cfg.totpPeriodSeconds,
+                                            cfg.defaultSessionMinutes,
+                                            null
+                                        )
+                                    },
+                                    onNavigate = { selectedSection = it }
+                                )
+                            }
+                            AdminLteSection.CLASSES -> {
+                                AdminClassesTab(
+                                    uiState = uiState,
+                                    onAddClassRoom = onAddClassRoom,
+                                    onImportClassesXlsx = { importClassesLauncher.launch(excelMimeTypes) },
+                                    onDeleteClassRoom = onDeleteClassRoom,
+                                    onSelectActiveClassRoom = onSelectActiveClassRoom,
+                                    onSyncClassesFromServer = onSyncClassesFromServer
+                                )
+                            }
+                            AdminLteSection.TEACHERS -> {
+                                TeacherRosterCard(
+                                    teachers = uiState.config.teachers,
+                                    lastIssuedToken = uiState.lastIssuedTeacherToken,
+                                    importedTeacherSummary = uiState.importedTeacherSummary,
+                                    hasCasaOsUrl = uiState.config.casaOsUrl.isNotBlank(),
+                                    onAddTeacher = onAddTeacher,
+                                    onImportTeachersXlsx = { importTeachersLauncher.launch(excelMimeTypes) },
+                                    onDismissImportedSummary = onDismissImportedSummary,
+                                    onRotateToken = onRotateTeacherToken,
+                                    onDeleteTeacher = onDeleteTeacher,
+                                    onSyncFromServer = onSyncTeachersFromServer,
+                                    onDismissIssuedToken = onDismissIssuedToken,
+                                    onShowMessage = onShowMessage
+                                )
+                            }
+                            AdminLteSection.SERVER -> {
+                                AdminServerTab(
+                                    uiState = uiState,
+                                    onGenerateFreshSecret = onGenerateFreshSecret,
+                                    onTestConnection = onTestConnection,
+                                    onSetLockOnScreenOff = onSetLockOnScreenOff,
+                                    onReleaseKioskMaintenance = onReleaseKioskMaintenance,
+                                    onReapplyKioskHardening = onReapplyKioskHardening,
+                                    onSave = onSave,
+                                    onShowMessage = onShowMessage
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+            }
+
+            if (isWide) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    AdminLteSidebar(
+                        selectedSection = selectedSection,
+                        activeClassName = uiState.config.roomName,
+                        onSelectSection = { selectedSection = it },
+                        onExitAdmin = onBack
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        contentBody()
+                    }
+                }
+            } else {
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    drawerContent = {
+                        AdminLteSidebar(
+                            selectedSection = selectedSection,
+                            activeClassName = uiState.config.roomName,
+                            onSelectSection = { sec ->
+                                selectedSection = sec
+                                scope.launch { drawerState.close() }
+                            },
+                            onExitAdmin = onBack
+                        )
+                    }
+                ) {
+                    contentBody()
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun AdminDashboardTab(
+    uiState: IfpGuardUiState,
+    isWide: Boolean,
+    onSelectActiveClassRoom: (ClassRoomEntry) -> Unit,
+    onLockAllPanels: () -> Unit,
+    onCreateEmergencyGuestToken: (Int) -> Unit,
+    onToggleAdminTodo: (String) -> Unit,
+    onAddAdminTodo: (String) -> Unit,
+    onDeleteAdminTodo: (String) -> Unit,
+    onMarkAdminTodoDone: (String) -> Unit,
+    onChangeAdminPinQuick: (String) -> Unit,
+    onCleanDummyTeachersQuick: () -> Unit,
+    onDismissIssuedToken: () -> Unit,
+    onShowMessage: (String) -> Unit,
+    onQuickSwitchRole: (AppRole) -> Unit,
+    onNavigate: (AdminLteSection) -> Unit
+) {
+    val context = LocalContext.current
+    val cfg = uiState.config
+    var activeClassMenuExpanded by remember { mutableStateOf(false) }
+    var showLockAllConfirm by remember { mutableStateOf(false) }
+    var showChangePinDialog by remember { mutableStateOf(false) }
+    var quickNewPin by remember { mutableStateOf("") }
+    var quickPinError by remember { mutableStateOf<String?>(null) }
+    var emergencyDurationMinutes by remember { mutableIntStateOf(120) }
+    var newTodoTitle by remember { mutableStateOf("") }
+    val classCount = maxOf(cfg.classRooms.size, 1)
+    val unlockedCount = uiState.remoteDevices.count { !it.locked } +
+        if (uiState.remoteDevices.isEmpty() && !cfg.isLocked) 1 else 0
+    val isOnline = uiState.connectionState == ConnectionState.ONLINE
+
+    // 4 Classic AdminLTE Colored KPI Small-Boxes
+    if (isWide) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AdminLteSmallBox(
+                value = "$classCount",
+                label = "Total Kelas",
+                accentColor = AdminLteInfo,
+                icon = Icons.Rounded.Class,
+                modifier = Modifier.weight(1f)
+            )
+            AdminLteSmallBox(
+                value = "$unlockedCount",
+                label = "Panel Terbuka",
+                accentColor = AdminLteSuccess,
+                icon = Icons.Rounded.LockOpen,
+                modifier = Modifier.weight(1f)
+            )
+            AdminLteSmallBox(
+                value = "${cfg.teachers.size}",
+                label = "Guru Terdaftar",
+                accentColor = AdminLteWarning,
+                icon = Icons.Rounded.Group,
+                contentColor = AdminLteInk,
+                modifier = Modifier.weight(1f)
+            )
+            AdminLteSmallBox(
+                value = if (isOnline) "Online" else "Offline",
+                label = "Server CasaOS",
+                accentColor = if (isOnline) AdminLteSuccess else AdminLteDanger,
+                icon = if (isOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AdminLteSmallBox(
+                    value = "$classCount",
+                    label = "Total Kelas",
+                    accentColor = AdminLteInfo,
+                    icon = Icons.Rounded.Class,
+                    modifier = Modifier.weight(1f)
+                )
+                AdminLteSmallBox(
+                    value = "${cfg.teachers.size}",
+                    label = "Guru Terdaftar",
+                    accentColor = AdminLteWarning,
+                    icon = Icons.Rounded.Group,
+                    contentColor = AdminLteInk,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AdminLteSmallBox(
+                    value = "$unlockedCount",
+                    label = "Panel Terbuka",
+                    accentColor = AdminLteSuccess,
+                    icon = Icons.Rounded.LockOpen,
+                    modifier = Modifier.weight(1f)
+                )
+                AdminLteSmallBox(
+                    value = if (isOnline) "Online" else "Offline",
+                    label = "Server CasaOS",
+                    accentColor = if (isOnline) AdminLteSuccess else AdminLteDanger,
+                    icon = if (isOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+
+    // Active Device & Quick Role Card
+    AdminLteCard(
+        title = "Perangkat Ini",
+        accentColor = AdminLteSidebarActive
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = cfg.roomName,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AdminLteInk
+                )
+                Text(
+                    text = "ID: ${cfg.deviceId} · Anti-Oprek: ${if (uiState.isDeviceOwner) "Aktif" else "Belum ADB"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AdminLteMuted
+                )
+            }
+            TextButton(onClick = { onNavigate(AdminLteSection.CLASSES) }) {
+                Text("Kelola Kelas")
+            }
+        }
+
+        if (cfg.classRooms.isNotEmpty()) {
+            ExposedDropdownMenuBox(
+                expanded = activeClassMenuExpanded,
+                onExpandedChange = { activeClassMenuExpanded = it },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = cfg.roomName,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Pilih Kelas Aktif Panel Ini") },
+                    trailingIcon = {
+                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = activeClassMenuExpanded)
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        .fillMaxWidth()
+                        .testTag("admin_dashboard_class_dropdown")
+                )
+                ExposedDropdownMenu(
+                    expanded = activeClassMenuExpanded,
+                    onDismissRequest = { activeClassMenuExpanded = false }
+                ) {
+                    cfg.classRooms.forEach { cls ->
+                        DropdownMenuItem(
+                            text = { Text(cls.name) },
+                            onClick = {
+                                activeClassMenuExpanded = false
+                                onSelectActiveClassRoom(cls)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = AdminLteBorder)
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Mode:",
+                style = MaterialTheme.typography.labelLarge,
+                color = AdminLteMuted
+            )
+            FilterChip(
+                selected = cfg.role == AppRole.IFP,
+                onClick = { if (cfg.role != AppRole.IFP) onQuickSwitchRole(AppRole.IFP) },
+                label = { Text("Panel IFP") },
+                modifier = Modifier.testTag("admin_role_ifp_chip")
+            )
+            FilterChip(
+                selected = cfg.role == AppRole.TEACHER,
+                onClick = { if (cfg.role != AppRole.TEACHER) onQuickSwitchRole(AppRole.TEACHER) },
+                label = { Text("HP Guru") },
+                modifier = Modifier.testTag("admin_role_teacher_chip")
+            )
+        }
+    }
+
+    // Emergency Quick Actions Card (Abrupt Exit / Timed Emergency Token)
+    AdminLteCard(
+        title = "Aksi Darurat & Token Berjangka",
+        accentColor = AdminLteDanger
+    ) {
+        Text(
+            text = "Buat token darurat sementara untuk guru pengganti/tamu (otomatis hangus setelah masa berlaku habis), atau kunci semua panel sekaligus.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = AdminLteMuted
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Masa Berlaku Token Darurat:",
+                style = MaterialTheme.typography.labelMedium,
+                color = AdminLteInk
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(
+                    30 to "30 mnt",
+                    60 to "1 jam",
+                    120 to "2 jam",
+                    240 to "4 jam",
+                    1440 to "1 hari",
+                    10080 to "7 hari"
+                ).forEach { (mins, label) ->
+                    FilterChip(
+                        selected = emergencyDurationMinutes == mins,
+                        onClick = { emergencyDurationMinutes = mins },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("emergency_duration_chip_$mins")
+                    )
+                }
+            }
+        }
+
+        uiState.lastIssuedTeacherToken?.let { issued ->
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = AdminLteSuccessPillBg,
+                border = BorderStroke(1.dp, AdminLteSuccess)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${issued.teacherName}: ${TotpEngine.formatCodeSpaced(issued.rawSixDigitToken)}",
+                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoFontFamily),
+                            color = AdminLteInk,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val usernameHint = issued.username.takeIf { it.isNotBlank() }?.let { "@$it · " }.orEmpty()
+                        Text(
+                            text = "$usernameHint${issued.expiresLabel}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AdminLteMuted
+                        )
+                    }
+                    Row {
+                        TextButton(onClick = {
+                            val userText = issued.username.takeIf { it.isNotBlank() }?.let { " | Username: $it" }.orEmpty()
+                            copyToClipboard(
+                                context,
+                                "Token Darurat IFP",
+                                "Token Darurat IFP SMK BKC Ciawi\n${issued.teacherName}$userText\nToken 6 digit: ${issued.rawSixDigitToken}\n${issued.expiresLabel}"
+                            )
+                            onShowMessage("Akun & token darurat disalin")
+                        }) {
+                            Text("Salin")
+                        }
+                        TextButton(onClick = onDismissIssuedToken) {
+                            Text("Tutup")
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = { onCreateEmergencyGuestToken(emergencyDurationMinutes) },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("admin_emergency_guest_token_button")
+            ) {
+                Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Buat Token Darurat")
+            }
+
+            OutlinedButton(
+                onClick = { showLockAllConfirm = true },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AdminLteDanger),
+                border = BorderStroke(1.dp, AdminLteDanger),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("admin_lock_all_panels_button")
+            ) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Kunci Semua")
+            }
+        }
+    }
+
+    // Admin Go-Live Checklist (To-Do) Card
+    val doneTodoCount = cfg.adminTodos.count { it.done }
+    val totalTodoCount = cfg.adminTodos.size.coerceAtLeast(1)
+    AdminLteCard(
+        title = "To-Do Persiapan Admin ($doneTodoCount/${cfg.adminTodos.size})",
+        accentColor = AdminLteWarning
+    ) {
+        LinearProgressIndicator(
+            progress = { doneTodoCount.toFloat() / totalTodoCount.toFloat() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp),
+            color = AdminLteSuccess,
+            trackColor = AdminLteBorder
+        )
+
+        cfg.adminTodos.forEachIndexed { idx, todo ->
+            if (idx > 0) HorizontalDivider(color = AdminLteBorder)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Checkbox(
+                    checked = todo.done,
+                    onCheckedChange = { onToggleAdminTodo(todo.id) },
+                    colors = CheckboxDefaults.colors(checkedColor = AdminLteSuccess),
+                    modifier = Modifier.testTag("admin_todo_checkbox_${todo.id}")
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = todo.title,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                            textDecoration = if (todo.done) TextDecoration.LineThrough else TextDecoration.None
+                        ),
+                        color = if (todo.done) AdminLteMuted else AdminLteInk
+                    )
+                    if (todo.subtitle.isNotBlank()) {
+                        Text(
+                            text = todo.subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AdminLteMuted
+                        )
+                    }
+                }
+                val actionLabel: String? = when (todo.id) {
+                    "todo_change_pin" -> "Ganti PIN"
+                    "todo_clean_dummy" -> "Hapus Dummy"
+                    "todo_deploy_casaos" -> "Salin Skrip"
+                    "todo_telegram_bot" -> "Salin Bot"
+                    "todo_adb_kiosk" -> "Salin ADB"
+                    "todo_share_wa" -> "Salin WA"
+                    else -> null
+                }
+                if (actionLabel != null && !todo.done) {
+                    OutlinedButton(
+                        onClick = {
+                            when (todo.id) {
+                                "todo_change_pin" -> {
+                                    quickNewPin = ""
+                                    quickPinError = null
+                                    showChangePinDialog = true
+                                }
+                                "todo_clean_dummy" -> {
+                                    onCleanDummyTeachersQuick()
+                                    onNavigate(AdminLteSection.TEACHERS)
+                                }
+                                "todo_deploy_casaos" -> {
+                                    val script = CasaOsTemplates.buildOneClickPuttyInstaller(
+                                        totpSecret = cfg.totpSecret,
+                                        totpPeriodSeconds = cfg.totpPeriodSeconds,
+                                        apiToken = cfg.casaOsApiToken
+                                    )
+                                    copyToClipboard(context, "Skrip Installer CasaOS + Tunnel", script)
+                                    onShowMessage("Skrip 1-klik CasaOS + Cloudflare Tunnel disalin · Tempel di PuTTY")
+                                }
+                                "todo_telegram_bot" -> {
+                                    copyToClipboard(context, "Setup Bot Telegram IFP", CasaOsTemplates.buildTelegramBotSetupSnippet())
+                                    onShowMessage("Perintah aktivasi Bot Telegram disalin")
+                                }
+                                "todo_adb_kiosk" -> {
+                                    copyToClipboard(context, "ADB Device Owner IFP", KioskController.adbDeviceOwnerCommand(context))
+                                    onShowMessage("Perintah ADB Anti-Oprek disalin")
+                                }
+                                "todo_share_wa" -> {
+                                    val waGuide = """
+Assalamu'alaikum Bapak/Ibu Guru SMK Bhakti Kencana Ciawi.
+Berikut panduan pemakaian aplikasi IFP SMK BKC Ciawi (3 langkah):
+1. Pasang file APK yang dibagikan Admin.
+2. Pilih menu "Masuk sebagai Guru", lalu masukkan Username & Password/Token masing-masing dari Admin.
+3. Saat masuk kelas, cukup Scan QR di layar IFP atau pilih kelas -> tekan "Buka Layar". Setelah selesai mengajar, tekan "Kunci Layar" agar papan kembali terkunci.
+(Cukup login 1x, selanjutnya otomatis tersimpan & token offline tetap jalan meski Wi-Fi gangguan.)
+                                    """.trimIndent()
+                                    copyToClipboard(context, "Panduan WA Guru IFP", waGuide)
+                                    onMarkAdminTodoDone("todo_share_wa")
+                                    onShowMessage("Template pesan WA guru disalin & ditandai selesai")
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("admin_todo_action_${todo.id}")
+                    ) {
+                        Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                IconButton(
+                    onClick = { onDeleteAdminTodo(todo.id) },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Hapus tugas",
+                        tint = AdminLteMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        if (showChangePinDialog) {
+            var showQuickPin by remember { mutableStateOf(false) }
+            AlertDialog(
+                onDismissRequest = { showChangePinDialog = false },
+                title = { Text("Ganti PIN Admin") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Masukkan PIN Admin baru (4–8 angka, selain 1234) untuk mengganti PIN demo.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        OutlinedTextField(
+                            value = quickNewPin,
+                            onValueChange = { next ->
+                                quickNewPin = next.filter { it.isDigit() }.take(8)
+                                quickPinError = null
+                            },
+                            label = { Text("PIN Admin Baru") },
+                            singleLine = true,
+                            isError = quickPinError != null,
+                            supportingText = quickPinError?.let { { Text(it, color = AdminLteDanger) } },
+                            visualTransformation = if (showQuickPin) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { showQuickPin = !showQuickPin },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = if (showQuickPin) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showQuickPin) "Sembunyikan PIN" else "Tampilkan PIN"
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("quick_change_pin_input")
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            when {
+                                quickNewPin.length < 4 -> quickPinError = "Minimal 4 angka"
+                                quickNewPin == "1234" -> quickPinError = "Jangan gunakan PIN demo 1234"
+                                else -> {
+                                    onChangeAdminPinQuick(quickNewPin)
+                                    showChangePinDialog = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("quick_change_pin_confirm")
+                    ) {
+                        Text("Simpan PIN")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showChangePinDialog = false }) {
+                        Text("Batal")
+                    }
+                }
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = newTodoTitle,
+                onValueChange = { newTodoTitle = it.take(80) },
+                label = { Text("Tambah catatan To-Do...") },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("admin_add_todo_input")
+            )
+            Button(
+                onClick = {
+                    if (newTodoTitle.isNotBlank()) {
+                        onAddAdminTodo(newTodoTitle)
+                        newTodoTitle = ""
+                    }
+                },
+                enabled = newTodoTitle.isNotBlank(),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .height(52.dp)
+                    .testTag("admin_add_todo_button")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "Tambah To-Do")
+            }
+        }
+
+        OutlinedButton(
+            onClick = {
+                val waGuide = """
+Assalamu'alaikum Bapak/Ibu Guru SMK Bhakti Kencana Ciawi.
+Berikut panduan pemakaian aplikasi IFP SMK BKC Ciawi (3 langkah):
+1. Pasang file APK yang dibagikan Admin.
+2. Pilih menu "Masuk sebagai Guru", lalu masukkan Username & Password/Token masing-masing dari Admin.
+3. Saat masuk kelas, cukup Scan QR di layar IFP atau pilih kelas -> tekan "Buka Layar". Setelah selesai mengajar, tekan "Kunci Layar" agar papan kembali terkunci.
+(Cukup login 1x, selanjutnya otomatis tersimpan & token offline tetap jalan meski Wi-Fi gangguan.)
+                """.trimIndent()
+                copyToClipboard(context, "Panduan WA Guru IFP", waGuide)
+                onShowMessage("Template pesan WA untuk guru disalin")
+            },
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("admin_copy_wa_guide_button")
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(8.dp))
+            Text("Salin Template Pesan WA Guru")
+        }
+    }
+
+    if (showLockAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLockAllConfirm = false },
+            title = { Text("Kunci Semua Panel IFP?") },
+            text = {
+                Text("Layar panel ini dan semua panel yang terhubung ke server CasaOS akan segera dikunci.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLockAllConfirm = false
+                        onLockAllPanels()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AdminLteDanger,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Kunci Semua")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLockAllConfirm = false }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
+
+    // Connected Panels Status Table
+    AdminLteCard(
+        title = "Status Panel Kelas (CasaOS)",
+        accentColor = AdminLteInfo
+    ) {
+        if (uiState.remoteDevices.isEmpty()) {
+            Text(
+                text = "Belum ada panel lain yang melapor ke CasaOS. Sambungkan server di menu Server & Sistem.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = AdminLteMuted
+            )
+        } else {
+            uiState.remoteDevices.forEachIndexed { idx, dev ->
+                if (idx > 0) HorizontalDivider(color = AdminLteBorder)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = dev.roomName?.takeIf { it.isNotBlank() } ?: dev.deviceId,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AdminLteInk
+                        )
+                        Text(
+                            text = dev.deviceId,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
+                            color = AdminLteMuted
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (dev.locked) AdminLteNeutralPillBg else AdminLteSuccessPillBg,
+                        border = BorderStroke(1.dp, if (dev.locked) AdminLteBorder else AdminLteSuccess)
+                    ) {
+                        Text(
+                            text = if (dev.locked) "Terkunci" else {
+                                dev.activeTeacherName?.takeIf { it.isNotBlank() } ?: "Terbuka"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (dev.locked) AdminLteMuted else AdminLteSuccess,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminClassesTab(
+    uiState: IfpGuardUiState,
+    onAddClassRoom: (String) -> Unit,
+    onImportClassesXlsx: () -> Unit,
+    onDeleteClassRoom: (ClassRoomEntry) -> Unit,
+    onSelectActiveClassRoom: (ClassRoomEntry) -> Unit,
+    onSyncClassesFromServer: () -> Unit
+) {
+    var newClassName by remember { mutableStateOf("") }
+    val cfg = uiState.config
+
+    AdminLteCard(
+        title = "Tambah / Impor Identitas Kelas",
+        accentColor = AdminLteSidebarActive,
+        trailing = if (cfg.casaOsUrl.isNotBlank()) {
+            {
+                IconButton(
+                    onClick = onSyncClassesFromServer,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = "Sinkron Kelas dari CasaOS",
+                        tint = AdminLteSidebarActive
+                    )
+                }
+            }
+        } else null
+    ) {
+        Text(
+            text = "Kelas yang ditambahkan di sini otomatis muncul di dropdown pemilihan kelas saat menyandingkan panel IFP.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = AdminLteMuted
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = newClassName,
+                onValueChange = { newClassName = it.take(36) },
+                label = { Text("Nama Kelas") },
+                placeholder = { Text("Contoh: X Farmasi 1 / Lab Komputer") },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("admin_add_class_input")
+            )
+            Button(
+                onClick = {
+                    if (newClassName.isNotBlank()) {
+                        onAddClassRoom(newClassName.trim())
+                        newClassName = ""
+                    }
+                },
+                enabled = newClassName.isNotBlank(),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .height(54.dp)
+                    .testTag("admin_add_class_button")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(4.dp))
+                Text("Tambah")
+            }
+        }
+        OutlinedButton(
+            onClick = onImportClassesXlsx,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("admin_import_classes_xlsx_button")
+        ) {
+            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(8.dp))
+            Text("Impor Daftar Kelas dari Excel (.xlsx)")
+        }
+        Text(
+            text = "Format .xlsx: Kolom A = Nama Kelas (baris judul otomatis dilewati).",
+            style = MaterialTheme.typography.labelMedium,
+            color = AdminLteMuted
+        )
+    }
+
+    AdminLteCard(
+        title = "Daftar Kelas (${cfg.classRooms.size})",
+        accentColor = AdminLteInfo
+    ) {
+        if (cfg.classRooms.isEmpty()) {
+            Text(
+                text = "Belum ada data kelas. Tambahkan nama kelas di form atas.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = AdminLteMuted
+            )
+        } else {
+            cfg.classRooms.forEachIndexed { idx, cls ->
+                if (idx > 0) HorizontalDivider(color = AdminLteBorder)
+                val isActive = cls.id == cfg.deviceId || cls.name.equals(cfg.roomName, ignoreCase = true)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = cls.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AdminLteInk
+                        )
+                        Text(
+                            text = cls.id,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
+                            color = AdminLteMuted
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isActive) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = AdminLteSuccessPillBg
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = AdminLteSuccess,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Aktif",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AdminLteSuccess
+                                    )
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { onSelectActiveClassRoom(cls) },
+                                modifier = Modifier.height(38.dp)
+                            ) {
+                                Text("Pakai", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { onDeleteClassRoom(cls) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Hapus ${cls.name}",
+                                tint = AdminLteDanger
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdminServerTab(
+    uiState: IfpGuardUiState,
+    onGenerateFreshSecret: () -> String,
+    onTestConnection: (String, String) -> Unit,
+    onSetLockOnScreenOff: (Boolean) -> Unit,
+    onReleaseKioskMaintenance: () -> Unit,
+    onReapplyKioskHardening: () -> Unit,
+    onSave: (
+        role: AppRole,
+        deviceId: String,
+        roomName: String,
+        casaOsUrl: String,
+        casaOsApiToken: String,
+        telegramBotUsername: String,
+        totpSecret: String,
+        totpPeriodSeconds: Int,
+        defaultSessionMinutes: Int,
+        newAdminPin: String?
+    ) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val cfg = uiState.config
+
+    var casaOsUrl by remember(cfg.casaOsUrl) { mutableStateOf(cfg.casaOsUrl) }
+    var casaOsApiToken by remember(cfg.casaOsApiToken) { mutableStateOf(cfg.casaOsApiToken) }
+    var telegramBotUsername by remember(cfg.telegramBotUsername) { mutableStateOf(cfg.telegramBotUsername) }
+    var totpSecret by remember(cfg.totpSecret) { mutableStateOf(cfg.totpSecret) }
+    var totpPeriodSeconds by remember(cfg.totpPeriodSeconds) { mutableIntStateOf(cfg.totpPeriodSeconds) }
+    var defaultSessionMinutes by remember(cfg.defaultSessionMinutes) { mutableIntStateOf(cfg.defaultSessionMinutes) }
+    var newAdminPin by remember { mutableStateOf("") }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var secretError by remember { mutableStateOf<String?>(null) }
+
+    var showApiToken by remember { mutableStateOf(false) }
+    var showAdvancedNewPin by remember { mutableStateOf(false) }
+
+    val adbCommand = remember(context) { KioskController.adbDeviceOwnerCommand(context) }
+
+    AdminLteCard(
+        title = "Koneksi Server CasaOS & Bot Telegram",
+        accentColor = AdminLteSidebarActive
+    ) {
+        OutlinedTextField(
+            value = casaOsUrl,
+            onValueChange = { casaOsUrl = it },
+            label = { Text("URL Server CasaOS") },
+            placeholder = { Text("https://ifp.adminbkc.web.id atau http://192.168.30.2:8788") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_casaos_url_input")
+        )
+        OutlinedTextField(
+            value = casaOsApiToken,
+            onValueChange = { casaOsApiToken = it },
+            label = { Text("API Token CasaOS") },
+            singleLine = true,
+            visualTransformation = if (showApiToken) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(
+                    onClick = { showApiToken = !showApiToken },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = if (showApiToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (showApiToken) "Sembunyikan API Token" else "Tampilkan API Token"
+                    )
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_casaos_token_input")
+        )
+        OutlinedTextField(
+            value = telegramBotUsername,
+            onValueChange = { telegramBotUsername = it.removePrefix("@").take(40) },
+            label = { Text("Username Bot Telegram (Opsional)") },
+            placeholder = { Text("Contoh: IfpSekolahBot") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_bot_username_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = { onTestConnection(casaOsUrl, casaOsApiToken) },
+                enabled = casaOsUrl.isNotBlank() && !uiState.isTestingConnection,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("admin_test_connection_button")
+            ) {
+                if (uiState.isTestingConnection) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Rounded.WifiFind, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(stringResource(R.string.action_test_connection))
+            }
+
+            Button(
+                onClick = {
+                    if (!TotpEngine.isValidSecret(totpSecret)) {
+                        secretError = "Kunci rahasia minimal 16 karakter Base32"
+                        showAdvanced = true
+                    } else {
+                        onSave(
+                            cfg.role,
+                            cfg.deviceId,
+                            cfg.roomName,
+                            casaOsUrl,
+                            casaOsApiToken,
+                            telegramBotUsername,
+                            totpSecret,
+                            totpPeriodSeconds,
+                            defaultSessionMinutes,
+                            newAdminPin.takeIf { it.length >= 4 }
+                        )
+                    }
+                },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .weight(1f)
+                    .testTag("admin_save_button")
+            ) {
+                Text("Simpan Pengaturan")
+            }
+        }
+
+        uiState.connectionTestMessage?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (msg.startsWith("Terhubung")) AdminLteSuccess else AdminLteDanger
+            )
+        }
+    }
+
+    // Expandable Advanced Security Card
+    AdminLteCard(
+        title = "Pengaturan Lanjutan (Token Offline & PIN)",
+        accentColor = AdminLteWarning,
+        trailing = {
+            IconButton(onClick = { showAdvanced = !showAdvanced }) {
+                Icon(
+                    imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = "Buka pengaturan lanjutan",
+                    tint = AdminLteMuted
+                )
+            }
+        }
+    ) {
+        if (!showAdvanced) {
+            Text(
+                text = "Interval token offline: ${totpPeriodSeconds / 60} mnt · Auto-lock: ${if (defaultSessionMinutes > 0) "$defaultSessionMinutes mnt" else "Manual"}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = AdminLteMuted
+            )
+        } else {
+            OutlinedTextField(
+                value = totpSecret,
+                onValueChange = {
+                    totpSecret = it.uppercase()
+                    secretError = null
+                },
+                label = { Text("Kunci Rahasia TOTP & QR (Base32)") },
+                singleLine = true,
+                isError = secretError != null,
+                supportingText = secretError?.let { { Text(it, color = AdminLteDanger) } },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFontFamily),
+                trailingIcon = {
+                    Row {
+                        IconButton(onClick = {
+                            copyToClipboard(context, "Kunci Rahasia IFP", totpSecret)
+                            onShowMessage("Kunci rahasia disalin")
+                        }) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Salin")
+                        }
+                        IconButton(onClick = { totpSecret = onGenerateFreshSecret() }) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = "Acak baru")
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(60 to "1 mnt", 300 to "5 mnt", 900 to "15 mnt", 3600 to "1 jam").forEach { (sec, label) ->
+                    FilterChip(
+                        selected = totpPeriodSeconds == sec,
+                        onClick = { totpPeriodSeconds = sec },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(45 to "45 mnt", 90 to "90 mnt", 120 to "2 jam", 0 to "Manual").forEach { (mins, label) ->
+                    FilterChip(
+                        selected = defaultSessionMinutes == mins,
+                        onClick = { defaultSessionMinutes = mins },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = newAdminPin,
+                onValueChange = { next -> newAdminPin = next.filter { it.isDigit() }.take(8) },
+                label = { Text("Ganti PIN Admin (Kosongkan jika tetap)") },
+                singleLine = true,
+                visualTransformation = if (showAdvancedNewPin) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                trailingIcon = {
+                    IconButton(
+                        onClick = { showAdvancedNewPin = !showAdvancedNewPin },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = if (showAdvancedNewPin) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (showAdvancedNewPin) "Sembunyikan PIN" else "Tampilkan PIN"
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+
+    // CasaOS Docker Compose + AdminLTE Web Dashboard Export Card
+    AdminLteCard(
+        title = "Instalasi CasaOS & Anti-Oprek Android 13",
+        accentColor = AdminLteSuccess
+    ) {
+        Text(
+            text = "1. CasaOS Server (container ifp-bkc di port 8788 · aman dari port 80 & 8787 · hemat RAM ~40 MB):",
+            style = MaterialTheme.typography.labelLarge,
+            color = AdminLteInk
+        )
+        OutlinedButton(
+            onClick = {
+                val yaml = CasaOsTemplates.buildDockerCompose(
+                    totpSecret = totpSecret,
+                    totpPeriodSeconds = totpPeriodSeconds,
+                    apiToken = casaOsApiToken
+                )
+                copyToClipboard(context, "CasaOS docker-compose.yml", yaml)
+                onShowMessage("docker-compose.yml ifp-bkc (port 8788) disalin")
+            },
+            modifier = Modifier
+                .height(48.dp)
+                .testTag("copy_casaos_compose_button")
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(8.dp))
+            Text("Salin docker-compose.yml (Port 8788)")
+        }
+
+        OutlinedButton(
+            onClick = {
+                copyToClipboard(
+                    context,
+                    "Panduan PuTTY & Cloudflare Tunnel serverbkc",
+                    CasaOsTemplates.buildCloudflareTunnelGuide()
+                )
+                onShowMessage("Panduan PuTTY & Cloudflare Tunnel (ifp.adminbkc.web.id) disalin")
+            },
+            modifier = Modifier
+                .height(48.dp)
+                .testTag("copy_cloudflare_guide_button")
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(8.dp))
+            Text("Salin Panduan PuTTY & Tunnel (ifp.adminbkc.web.id)")
+        }
+
+        HorizontalDivider(color = AdminLteBorder)
+
+        Text(
+            text = "2. Proteksi Auto-Boot & Anti-Oprek Android 13 (${if (uiState.isDeviceOwner) "AKTIF" else "Jalankan sekali via ADB"}):",
+            style = MaterialTheme.typography.labelLarge,
+            color = AdminLteInk
+        )
+        Text(
+            text = "Saat Device Owner aktif, IFP otomatis menyala langsung ke layar kunci (Home Launcher), serta memblokir Uninstall, Safe Mode, dan Factory Reset oleh siswa.",
+            style = MaterialTheme.typography.bodySmall,
+            color = AdminLteMuted
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (uiState.isDeviceOwner) AdminLteSuccessPillBg else AdminLteNeutralPillBg,
+                border = BorderStroke(1.dp, if (uiState.isDeviceOwner) AdminLteSuccess else AdminLteBorder)
+            ) {
+                Text(
+                    text = if (uiState.isDeviceOwner) "Device Owner: AKTIF" else "Device Owner: Belum ADB",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (uiState.isDeviceOwner) AdminLteSuccess else AdminLteMuted,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (uiState.isHardeningActive) AdminLteSuccessPillBg else AdminLteNeutralPillBg,
+                border = BorderStroke(1.dp, if (uiState.isHardeningActive) AdminLteInfo else AdminLteBorder)
+            ) {
+                Text(
+                    text = if (uiState.isHardeningActive) {
+                        "Anti-Uninstall · Safe Mode · Reset: AKTIF"
+                    } else {
+                        "Anti-Oprek Ekstra: Menunggu ADB"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (uiState.isHardeningActive) AdminLteInfo else AdminLteMuted,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (uiState.isHomeLauncherEnabled || uiState.isDeviceOwner) AdminLteSuccessPillBg else AdminLteNeutralPillBg,
+                border = BorderStroke(1.dp, AdminLteBorder)
+            ) {
+                Text(
+                    text = when {
+                        uiState.isMaintenanceUnlocked -> "Auto-Boot Home: Maintenance"
+                        uiState.isDeviceOwner -> "Auto-Boot Home: Siap Otomatis"
+                        uiState.isHomeLauncherEnabled -> "Auto-Boot Home: Aktif"
+                        else -> "Auto-Boot Home: Standby"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AdminLteInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = AdminLteCanvasBg,
+            border = BorderStroke(1.dp, AdminLteBorder)
+        ) {
+            Text(
+                text = adbCommand,
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFontFamily),
+                color = AdminLteInk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp)
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    copyToClipboard(context, "Perintah ADB Device Owner", adbCommand)
+                    onShowMessage("Perintah ADB disalin")
+                },
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("copy_adb_command_button")
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Salin Perintah ADB")
+            }
+
+            if (uiState.isDeviceOwner) {
+                if (uiState.isMaintenanceUnlocked || !uiState.isHardeningActive) {
+                    Button(
+                        onClick = onReapplyKioskHardening,
+                        colors = ButtonDefaults.buttonColors(containerColor = AdminLteSuccess),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("reapply_kiosk_hardening_button")
+                    ) {
+                        Text("Aktifkan Kembali Proteksi Penuh")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onReleaseKioskMaintenance,
+                        border = BorderStroke(1.dp, AdminLteDanger),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("release_kiosk_maintenance_button")
+                    ) {
+                        Text("Mode Maintenance (Lepas Blokir)", color = AdminLteDanger)
+                    }
+                }
+            }
+        }
+    }
+
+    // Automatic Abrupt-Exit Protection + Operator Recovery & Troubleshooting Card
+    AdminLteCard(
+        title = "Proteksi Keluar Dadakan & Panduan Kendala",
+        accentColor = AdminLteInfo
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Kunci Otomatis Saat Layar Mati",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = AdminLteInk
+                )
+                Text(
+                    text = "Jika guru mematikan layar IFP saat keluar dadakan, sesi langsung terkunci otomatis.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AdminLteMuted
+                )
+            }
+            Switch(
+                checked = cfg.lockOnScreenOff,
+                onCheckedChange = onSetLockOnScreenOff,
+                modifier = Modifier.testTag("admin_lock_screen_off_switch")
+            )
+        }
+
+        HorizontalDivider(color = AdminLteBorder)
+
+        Text(
+            text = "• Guru keluar dadakan: Aktifkan auto-lock (45/90 mnt), kunci lewat notifikasi atas, tombol Kunci Semua di Dashboard, atau /kunci di Telegram.\n" +
+                "• Mati lampu / restart paksa: Aplikasi otomatis mengunci saat menyala lagi; aktifkan ADB Device Owner agar siswa tidak bisa keluar.\n" +
+                "• Wi-Fi / CasaOS sedang mati: Tetap bisa buka layar pakai Token Guru lokal atau Token Dinamis Offline.\n" +
+                "• Guru pengganti mendadak: Gunakan tombol Token Tamu 2j di Dashboard.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = AdminLteMuted
+        )
+
+        OutlinedButton(
+            onClick = {
+                val backupText = buildString {
+                    appendLine("=== CADANGAN OPERATOR IFP SMK BHAKTI KENCANA CIAWI ===")
+                    appendLine("URL CasaOS: ${cfg.casaOsUrl.ifBlank { "(Belum diatur)" }}")
+                    appendLine("Bot Telegram: ${cfg.telegramBotUsername.ifBlank { "-" }}")
+                    appendLine("Kunci Rahasia TOTP: ${cfg.totpSecret}")
+                    appendLine("Interval TOTP: ${cfg.totpPeriodSeconds} detik")
+                    appendLine("Daftar Kelas (${cfg.classRooms.size}): ${cfg.classRooms.joinToString(", ") { it.name }}")
+                    appendLine("(Catatan: Simpan di tempat aman operator IT. PIN Admin tidak disertakan demi keamanan.)")
+                }
+                copyToClipboard(context, "Cadangan Konfigurasi IFP SMK BKC Ciawi", backupText)
+                onShowMessage("Catatan cadangan operator disalin")
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("admin_copy_operator_backup_button")
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(8.dp))
+            Text("Salin Catatan Cadangan Operator IT")
+        }
+    }
+}

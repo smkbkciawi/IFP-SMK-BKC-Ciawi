@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">IFP SMK BKC Ciawi</string>
+    <string name="school_full_name">SMK Bhakti Kencana Ciawi</string>
+    <string name="cd_school_logo">Logo SMK Bhakti Kencana Ciawi</string>
+    <string name="device_admin_label">IFP SMK BKC Ciawi Kiosk</string>
+    <string name="device_admin_description">Mengunci layar IFP saat selesai mengajar dan mencegah aplikasi dihentikan siswa.</string>
+    <string name="notif_channel_session_name">Sesi Layar IFP</string>
+    <string name="notif_channel_session_desc">Menampilkan status layar terbuka dan tombol cepat untuk mengunci kembali IFP.</string>
+    <string name="notif_unlocked_title">Layar IFP Terbuka</string>
+    <string name="notif_lock_action">Kunci Layar</string>
+    <string name="role_ifp_title">Mode Panel IFP</string>
+    <string name="role_ifp_subtitle">Dipasang di layar IFP untuk mengunci &amp; membuka layar dengan token.</string>
+    <string name="role_teacher_title">Mode Guru</string>
+    <string name="role_teacher_subtitle">Dipasang di HP guru untuk melihat token offline &amp; kontrol CasaOS.</string>
+    <string name="status_locked">LAYAR TERKUNCI</string>
+    <string name="status_unlocked">LAYAR TERBUKA</string>
+    <string name="status_online_casaos">Online · CasaOS</string>
+    <string name="status_offline_totp">Offline · Token TOTP</string>
+    <string name="action_lock_now">Kunci Layar Sekarang</string>
+    <string name="action_use_screen">Gunakan Layar IFP</string>
+    <string name="action_unlock_screen">Buka Layar</string>
+    <string name="action_admin_settings">Pengaturan Admin</string>
+    <string name="action_save">Simpan</string>
+    <string name="action_cancel">Batal</string>
+    <string name="action_copy">Salin</string>
+    <string name="action_test_connection">Tes Koneksi</string>
+    <string name="cd_lock_shield">Ikon pelindung kunci IFP</string>
+    <string name="cd_admin_settings">Buka pengaturan admin</string>
+    <string name="cd_copy_token">Salin token aktif</string>
+    <string name="cd_backspace">Hapus satu digit</string>
+    <string name="cd_clear">Bersihkan input</string>
+    <string name="cd_refresh">Muat ulang status server</string>
+    <string name="cd_close">Tutup</string>
+</resources>
