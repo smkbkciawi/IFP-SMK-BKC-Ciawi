@@ -10,6 +10,9 @@ set -euo pipefail
 # ==============================================================================
 
 APP_DIR="/DATA/AppData/ifp-bkc"
+BACKUP_DIR="/DATA/AppData/ifp-bkc-backup"
+VAULT_DATA_FILE="${BACKUP_DIR}/data-latest.json"
+VAULT_ENV_FILE="${BACKUP_DIR}/env-vault.env"
 COMPOSE_FILE="${APP_DIR}/docker-compose.yml"
 SERVER_JS_FILE="${APP_DIR}/server.js"
 APK_DEST="${APP_DIR}/IFP-SMK-BKC-Ciawi.apk"
@@ -19,13 +22,38 @@ echo "=================================================================="
 echo "  INSTALASI SERVER IFP SMK BHAKTI KENCANA CIAWI (PORT 8788)"
 echo "=================================================================="
 
-mkdir -p "${APP_DIR}"
+mkdir -p "${APP_DIR}" "${BACKUP_DIR}"
+
+# Amankan data.json lama ke brankas terpisah SEBELUM update/recreate container
+if [ -f "${APP_DIR}/data.json" ] && [ -s "${APP_DIR}/data.json" ]; then
+  HAS_REAL_DATA="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log((Array.isArray(d.teachers)&&d.teachers.length>0)||(Array.isArray(d.classes)&&d.classes.length>0)?"1":"0");}catch{console.log("0");}' "${APP_DIR}/data.json" 2>/dev/null || python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print("1" if (d.get("teachers") or d.get("classes")) else "0")' "${APP_DIR}/data.json" 2>/dev/null || echo "1")"
+  if [ "${HAS_REAL_DATA}" = "1" ]; then
+    cp -f "${APP_DIR}/data.json" "${VAULT_DATA_FILE}"
+    cp -f "${APP_DIR}/data.json" "${BACKUP_DIR}/data-pre-update-$(date +%Y%m%d-%H%M%S).json"
+    ls -1t "${BACKUP_DIR}"/data-pre-update-*.json 2>/dev/null | tail -n +21 | xargs -r rm -f || true
+    echo "[OK] Cadangan data guru & kelas diamankan ke ${BACKUP_DIR}."
+  fi
+fi
+
+# Jika data.json di APP_DIR hilang atau kosong (mis. habis reinstall), pulihkan otomatis dari brankas!
+if [ -f "${VAULT_DATA_FILE}" ] && [ -s "${VAULT_DATA_FILE}" ]; then
+  CUR_TEACHERS="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(Array.isArray(d.teachers)?d.teachers.length:0);}catch{console.log(0);}' "${APP_DIR}/data.json" 2>/dev/null || python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(len(d.get("teachers") or []))' "${APP_DIR}/data.json" 2>/dev/null || echo "0")"
+  if [ ! -f "${APP_DIR}/data.json" ] || [ "${CUR_TEACHERS}" = "0" ]; then
+    cp -f "${VAULT_DATA_FILE}" "${APP_DIR}/data.json"
+    echo "[OK] Data guru & kelas dipulihkan otomatis dari brankas ${VAULT_DATA_FILE}!"
+  fi
+fi
 
 read_existing_env() {
   local key="$1"
+  local val=""
   if [ -f "${COMPOSE_FILE}" ]; then
-    grep -E "^[[:space:]]+${key}:" "${COMPOSE_FILE}" | head -n 1 | sed -E 's/^[^:]+:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/' || true
+    val="$(grep -E "^[[:space:]]+${key}:" "${COMPOSE_FILE}" | head -n 1 | sed -E 's/^[^:]+:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/' || true)"
   fi
+  if [ -z "${val}" ] && [ -f "${VAULT_ENV_FILE}" ]; then
+    val="$(grep -E "^${key}=" "${VAULT_ENV_FILE}" | head -n 1 | cut -d'=' -f2- | sed -E 's/^"(.*)"$/\1/' || true)"
+  fi
+  echo "${val}"
 }
 
 EXISTING_API_TOKEN="$(read_existing_env API_TOKEN)"
@@ -62,6 +90,16 @@ TELEGRAM_BOT_TOKEN="${EXISTING_TG_TOKEN:-}"
 ADMIN_CHAT_IDS="${EXISTING_ADMIN_IDS:-}"
 APK_DOWNLOAD_URL="${EXISTING_APK_URL:-}"
 
+# Simpan salinan kredensial env ke brankas agar reinstall bersih tetap mempertahankan API_TOKEN & TOTP_SECRET
+cat << EOF_ENV_VAULT > "${VAULT_ENV_FILE}"
+API_TOKEN="${API_TOKEN}"
+TOTP_SECRET="${TOTP_SECRET}"
+TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN}"
+ADMIN_CHAT_IDS="${ADMIN_CHAT_IDS}"
+APK_DOWNLOAD_URL="${APK_DOWNLOAD_URL}"
+EOF_ENV_VAULT
+chmod 600 "${VAULT_ENV_FILE}" 2>/dev/null || true
+
 echo "=== 1/4 Menulis kode server Node.js (${SERVER_JS_FILE}) ==="
 cat << 'EOF_IFP_SERVER' > "${SERVER_JS_FILE}"
 const http = require('http');
@@ -73,6 +111,8 @@ const zlib = require('zlib');
 
 const PORT = Number(process.env.PORT || 8788);
 const DATA_FILE = process.env.DATA_FILE || '/app/data/data.json';
+const BACKUP_DIR = process.env.BACKUP_DIR || '/app/backup';
+const VAULT_FILE = path.join(BACKUP_DIR, 'data-latest.json');
 const APK_FILE = process.env.APK_FILE || '/app/data/IFP-SMK-BKC-Ciawi.apk';
 const APK_DOWNLOAD_URL = String(process.env.APK_DOWNLOAD_URL || '').trim();
 const SECRET = (process.env.TOTP_SECRET || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
@@ -121,8 +161,8 @@ function loadStateFromFile(fp) {
   if (typeof parsed.offlineAlertEnabled === 'boolean') state.offlineAlertEnabled = parsed.offlineAlertEnabled;
   if (Number(parsed.otaTriggerId) > 0) state.otaTriggerId = Math.floor(Number(parsed.otaTriggerId));
   if (parsed.settings && typeof parsed.settings === 'object') {
-    if (typeof parsed.settings.telegramBotToken === 'string') state.settings.telegramBotToken = parsed.settings.telegramBotToken.trim();
-    if (typeof parsed.settings.adminChatIds === 'string') state.settings.adminChatIds = parsed.settings.adminChatIds.trim();
+    if (typeof parsed.settings.telegramBotToken === 'string' && parsed.settings.telegramBotToken.trim()) state.settings.telegramBotToken = parsed.settings.telegramBotToken.trim();
+    if (typeof parsed.settings.adminChatIds === 'string' && parsed.settings.adminChatIds.trim()) state.settings.adminChatIds = parsed.settings.adminChatIds.trim();
     if (Number(parsed.settings.offlineAlertMinutes) >= 1) state.settings.offlineAlertMinutes = Math.max(1, Math.min(120, Number(parsed.settings.offlineAlertMinutes)));
     if (typeof parsed.settings.schoolHoursWib === 'string' && parsed.settings.schoolHoursWib.trim()) state.settings.schoolHoursWib = parsed.settings.schoolHoursWib.trim();
     if (typeof parsed.settings.otaAutoUpdateEnabled === 'boolean') state.settings.otaAutoUpdateEnabled = parsed.settings.otaAutoUpdateEnabled;
@@ -145,6 +185,19 @@ try {
       if (loaded) console.log('[OK] Data berhasil dipulihkan dari ' + DATA_BAK_FILE + ' (' + state.teachers.length + ' guru, ' + state.classes.length + ' kelas).');
     } catch (e2) {
       console.error('[ERR] Cadangan .bak juga gagal dibaca:', e2.message);
+    }
+  }
+  if ((!loaded || state.teachers.length === 0) && fs.existsSync(VAULT_FILE)) {
+    try {
+      const vaultRaw = JSON.parse(fs.readFileSync(VAULT_FILE, 'utf8'));
+      const vaultHasMoreTeachers = Array.isArray(vaultRaw.teachers) && vaultRaw.teachers.length > state.teachers.length;
+      if (!loaded || vaultHasMoreTeachers) {
+        if (loadStateFromFile(VAULT_FILE)) {
+          console.log('[OK] Data guru & kelas dipulihkan otomatis dari brankas ' + VAULT_FILE + ' (' + state.teachers.length + ' guru, ' + state.classes.length + ' kelas).');
+        }
+      }
+    } catch (e3) {
+      console.error('[ERR] Brankas vault gagal dibaca:', e3.message);
     }
   }
 } catch (e) { console.error('Load error:', e.message); }
@@ -187,28 +240,41 @@ function ensureUniqueUsername(base, excludeId) {
   return clean.slice(0, 18) + crypto.randomBytes(2).toString('hex');
 }
 
-function saveState() {
-  const payload = JSON.stringify(state, null, 2);
-  const tmpFile = DATA_FILE + '.tmp.' + process.pid + '.' + (++saveSeq);
+function writeFileAtomic(targetPath, payload, backupPath) {
+  const tmpFile = targetPath + '.tmp.' + process.pid + '.' + (++saveSeq);
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const fd = fs.openSync(tmpFile, 'w', 0o644);
   try {
-    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-    const fd = fs.openSync(tmpFile, 'w', 0o644);
+    fs.writeSync(fd, payload, 0, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (backupPath) {
     try {
-      fs.writeSync(fd, payload, 0, 'utf8');
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    try {
-      if (fs.existsSync(DATA_FILE) && fs.statSync(DATA_FILE).size > 2) {
-        fs.copyFileSync(DATA_FILE, DATA_BAK_FILE);
+      if (fs.existsSync(targetPath) && fs.statSync(targetPath).size > 2) {
+        fs.copyFileSync(targetPath, backupPath);
       }
     } catch {}
-    fs.renameSync(tmpFile, DATA_FILE);
+  }
+  fs.renameSync(tmpFile, targetPath);
+}
+
+function saveState(allowEmptyVault) {
+  const payload = JSON.stringify(state, null, 2);
+  try {
+    writeFileAtomic(DATA_FILE, payload, DATA_BAK_FILE);
+    // Mirror ke brankas terpisah (/app/backup/data-latest.json); jangan pernah menimpa brankas berisi guru dengan daftar kosong kecuali sengaja dihapus admin
+    if (state.teachers.length > 0 || state.classes.length > 0 || allowEmptyVault === true) {
+      try {
+        writeFileAtomic(VAULT_FILE, payload, null);
+      } catch (ve) {
+        console.warn('[WARN] Mirror brankas vault dilewati:', ve.message);
+      }
+    }
     return true;
   } catch (e) {
     console.error('[CRITICAL] saveState gagal menulis ke ' + DATA_FILE + ':', e.message);
-    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
     return false;
   }
 }
@@ -1198,7 +1264,8 @@ const ADMIN_HTML = [
   '<div class="row" style="margin-bottom:0"><input id="setOffMin" type="number" min="1" max="120" placeholder="Batas menit offline (default 2)"><input id="setHours" placeholder="Jam Sekolah WIB (default 06-17)"><input id="setOtaHours" placeholder="Jam Update Sore WIB (default 15-22)"><button class="btn btn-ok" id="saveAlertBtn">Simpan Pengaturan</button></div></div></div>',
   '<div class="card acc-blue"><div class="card-accent"></div><div class="card-h">Sinkronisasi APK, Tautan Cepat & Cadangan Data</div><div class="card-b">',
   '<div class="row"><button class="btn btn-info" id="copyPortalBtn">Salin Link Portal Guru (/guru)</button><button class="btn btn-ok" id="copyApkBtn">Salin Link Unduh APK</button><button class="btn btn-sec" id="downloadBackupBtn">Unduh Backup Data (.json)</button></div>',
-  '<div class="muted"><b>Domain Utama:</b> https://ifp.adminbkc.web.id<br><b>Cadangan LAN Sekolah:</b> http://192.168.30.2:8788<br><b>Portal Guru (HP Tanpa Blokir Play Protect):</b> https://ifp.adminbkc.web.id/guru<br><b>Sinkronisasi 2 Arah:</b> Pastikan <b>API Token Sekolah</b> yang sama telah dimasukkan di APK Panel IFP (Menu Admin → Server & Sistem), maka data kelas, guru, pengumuman & token TOTP otomatis sama di Web dan APK.</div></div></div>',
+  '<div class="imp-box" style="margin-bottom:10px"><input id="restoreBackupFile" type="file" accept=".json,application/json"><button class="btn btn-ok" id="restoreBackupBtn">Pulihkan Backup (.json)</button></div>',
+  '<div class="muted"><b>Brankas Otomatis:</b> Setiap data guru & kelas otomatis digandakan ke <code>/DATA/AppData/ifp-bkc-backup/data-latest.json</code> agar aman saat update GitHub / restart container.<br><b>Domain Utama:</b> https://ifp.adminbkc.web.id · <b>Cadangan LAN:</b> http://192.168.30.2:8788<br><b>Portal Guru:</b> https://ifp.adminbkc.web.id/guru</div></div></div>',
   '</section></main></div>',
   '<nav class="mob-bar" id="mobBar">',
   '<button data-tab="dash" class="active"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>Beranda</button>',
@@ -1281,6 +1348,7 @@ const ADMIN_HTML = [
   '$("copyApkBtn").onclick=async()=>{const u=location.origin+"/download/apk";try{await navigator.clipboard.writeText(u);flash("Link Unduh APK disalin: "+u);}catch{flash("Link Unduh APK: "+u);}};',
   '$("copyCredsBtn").onclick=async()=>{if(!lastCredText)return;try{await navigator.clipboard.writeText(lastCredText);flash("Daftar akun guru berhasil disalin! Siap ditempel ke WhatsApp.");}catch{flash("Salin manual teks dari kotak kuning di atas.");}};',
   '$("downloadBackupBtn").onclick=async()=>{try{const r=await fetch("/api/backup",{credentials:"same-origin",headers:adminHeaders()});const blob=await r.blob();const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="backup-ifp-bkc.json";a.click();flash("File cadangan data berhasil diunduh");}catch(e){flash("Gagal mengunduh cadangan");}};',
+  '$("restoreBackupBtn").onclick=async()=>{const f=$("restoreBackupFile").files&&$("restoreBackupFile").files[0];if(!f){flash("Pilih file backup-ifp-bkc.json terlebih dahulu");return;}const btn=$("restoreBackupBtn");btn.disabled=true;btn.textContent="Memulihkan...";try{const txt=await f.text();JSON.parse(txt);const r=await api("/api/restore",{method:"POST",body:txt});$("restoreBackupFile").value="";flash("Berhasil memulihkan "+r.teachersCount+" guru & "+r.classesCount+" kelas dari file backup! Otomatis tersinkron ke semua APK.");await loadAll(false);}catch(e){flash("Gagal memulihkan backup: "+e.message);}finally{btn.disabled=false;btn.textContent="Pulihkan Backup (.json)";}};',
   '$("saveTgBtn").onclick=async()=>{try{const telegramBotToken=$("setTgTok").value.trim();const adminChatIds=$("setAdminIds").value.trim();const payload={adminChatIds};if(telegramBotToken)payload.telegramBotToken=telegramBotToken;const r=await api("/api/settings",{method:"POST",body:JSON.stringify(payload)});$("setTgTok").value="";flash(r.botUsername?("Bot Telegram aktif: @"+r.botUsername+"! Coba tekan Tes Kirim Telegram."):(r.telegramError?("Tersimpan, tetapi cek token: "+r.telegramError):"Pengaturan Bot Telegram tersimpan."));loadAll(false);}catch(e){flash("Gagal menyimpan Bot Telegram: "+e.message);}};',
   '$("clearTgBtn").onclick=async()=>{try{await api("/api/settings",{method:"POST",body:JSON.stringify({clearTelegramToken:true})});$("setTgTok").value="";flash("Token Bot Telegram dihapus / dinonaktifkan.");loadAll(false);}catch(e){flash("Gagal menonaktifkan Bot: "+e.message);}};',
   '$("testTgBtn").onclick=async()=>{try{const r=await api("/api/settings/telegram-test",{method:"POST"});flash(r.ok?("Berhasil! Pesan tes terkirim ke "+r.sentCount+" Admin Telegram (@"+(r.botUsername||"bot")+")."):("Gagal tes Telegram: "+(r.error||"Periksa Token Bot & Chat ID Admin, pastikan sudah klik Start di bot.")));}catch(e){flash("Gagal tes Telegram: "+e.message);}};',
@@ -1398,7 +1466,7 @@ const TEACHER_HTML = [
   '</script></body></html>'
 ].join('');
 
-http.createServer((req, res) => {
+const httpServer = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const cleanPath = url.pathname.replace(/\/+$/, '') || '/';
   const SESSION_SIGNING_KEY = crypto.createHash('sha256').update((API_TOKEN || 'bkc') + ':' + (SECRET || 'ifp')).digest();
@@ -1845,7 +1913,7 @@ http.createServer((req, res) => {
     return send(res, 200, { teachers: state.teachers });
   }
   if (req.method === 'DELETE' && parts[0] === 'api' && parts[1] === 'teachers' && parts[2]) {
-    state.teachers = state.teachers.filter(t => t.id !== parts[2]); saveState();
+    state.teachers = state.teachers.filter(t => t.id !== parts[2]); saveState(true);
     return send(res, 200, { teachers: state.teachers });
   }
   if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'teachers' && parts[2] && parts[3] === 'reset-token') {
@@ -2302,6 +2370,67 @@ http.createServer((req, res) => {
       });
       return send(res, 200, { ok: true, message: entry });
     }
+    if (req.method === 'POST' && cleanPath === '/api/restore') {
+      if (!body || typeof body !== 'object') {
+        return send(res, 400, { ok: false, error: 'Format file backup JSON tidak valid.' });
+      }
+      if (Array.isArray(body.teachers)) {
+        for (const t of body.teachers) {
+          if (!t || !t.name || !t.tokenSalt || !t.tokenHash) continue;
+          const tid = String(t.id || ('t_' + crypto.randomBytes(4).toString('hex')));
+          const u = String(t.username || slugUsername(t.name)).trim().toLowerCase().replace(/[^a-z0-9_.]/g, '') || slugUsername(t.name);
+          const normalized = {
+            id: tid,
+            name: String(t.name).trim(),
+            username: u,
+            telegramUserId: String(t.telegramUserId || '').replace(/\D/g, ''),
+            tokenSalt: String(t.tokenSalt),
+            tokenHash: String(t.tokenHash),
+            active: t.active !== false,
+            expiresAtMillis: Number(t.expiresAtMillis || 0)
+          };
+          const idx = state.teachers.findIndex(x => x.id === tid || String(x.username || '').toLowerCase() === u);
+          if (idx >= 0) state.teachers[idx] = normalized; else state.teachers.push(normalized);
+        }
+      }
+      if (Array.isArray(body.classes)) {
+        for (const c of body.classes) {
+          const cName = String((c && c.name) || '').trim();
+          if (!cName) continue;
+          const cId = slugClassId((c && c.id) || cName);
+          if (!state.classes.some(x => x.id === cId)) {
+            state.classes.push({ id: cId, name: cName });
+          }
+        }
+      }
+      if (typeof body.announcement === 'string' && body.announcement.trim()) {
+        state.announcement = body.announcement.trim().slice(0, 200);
+      }
+      if (body.settings && typeof body.settings === 'object') {
+        if (typeof body.settings.adminChatIds === 'string' && body.settings.adminChatIds.trim()) {
+          state.settings.adminChatIds = body.settings.adminChatIds.trim();
+        }
+        if (typeof body.settings.telegramBotToken === 'string' && body.settings.telegramBotToken.trim()) {
+          state.settings.telegramBotToken = body.settings.telegramBotToken.trim();
+        }
+        if (typeof body.settings.schoolHoursWib === 'string' && body.settings.schoolHoursWib.trim()) {
+          state.settings.schoolHoursWib = body.settings.schoolHoursWib.trim();
+        }
+        if (typeof body.settings.otaWindowHoursWib === 'string' && body.settings.otaWindowHoursWib.trim()) {
+          state.settings.otaWindowHoursWib = body.settings.otaWindowHoursWib.trim();
+        }
+      }
+      if (!saveState(true)) {
+        return send(res, 500, { ok: false, error: 'Gagal menyimpan data hasil pemulihan ke disk server.' });
+      }
+      return send(res, 200, {
+        ok: true,
+        teachersCount: state.teachers.length,
+        classesCount: state.classes.length,
+        teachers: state.teachers,
+        classes: state.classes
+      });
+    }
     if (req.method === 'POST' && cleanPath === '/api/announcement') {
       const txt = String(body.text || '').trim().slice(0, 200);
       state.announcement = txt || DEFAULT_ANN;
@@ -2408,7 +2537,17 @@ http.createServer((req, res) => {
     }
     send(res, 404, { error: 'not_found' });
   });
-}).listen(PORT, '0.0.0.0', () => console.log('IFP SMK BKC Ciawi CasaOS Server listening on :' + PORT));
+});
+const server = httpServer;
+server.listen(PORT, '0.0.0.0', () => console.log('IFP SMK BKC Ciawi CasaOS Server listening on :' + PORT));
+function gracefulShutdown(sig) {
+  console.log('[INFO] Menerima sinyal ' + sig + ', menyimpan data terakhir ke disk & brankas...');
+  saveState();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 EOF_IFP_SERVER
 
 echo "=== 2/4 Menulis ${COMPOSE_FILE} & menjalankan container ifp-bkc ==="
@@ -2424,9 +2563,11 @@ services:
       - "8788:8788"
     volumes:
       - /DATA/AppData/ifp-bkc:/app/data
+      - /DATA/AppData/ifp-bkc-backup:/app/backup
     environment:
       PORT: "8788"
       DATA_FILE: "/app/data/data.json"
+      BACKUP_DIR: "/app/backup"
       TOTP_SECRET: "${TOTP_SECRET}"
       TOTP_PERIOD: "900"
       API_TOKEN: "${API_TOKEN}"
