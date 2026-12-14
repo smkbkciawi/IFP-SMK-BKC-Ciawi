@@ -89,5 +89,27 @@ jobs:
           else
             gh release create latest release-apk/IFP-SMK-BKC-Ciawi.apk \
               --title "IFP SMK BKC Ciawi (Latest APK)" \
-              --notes "APK siap install untuk Panel IFP 75 inci, HP Guru, dan Admin SMK Bhakti Kencana Ciawi."
+              --notes "APK siap install khusus Panel IFP 75 inci SMK Bhakti Kencana Ciawi (otomatis tersinkron ke server CasaOS)."
           fi
+
+      - name: Push APK langsung ke Server CasaOS (instan jika secret CASAOS_API_TOKEN diatur)
+        continue-on-error: true
+        env:
+          CASAOS_URL: ${{ secrets.CASAOS_URL }}
+          CASAOS_API_TOKEN: ${{ secrets.CASAOS_API_TOKEN }}
+        run: |
+          if [ -z "${CASAOS_API_TOKEN}" ]; then
+            echo "[INFO] Secret CASAOS_API_TOKEN belum diatur — dilewati. Server CasaOS tetap akan menarik APK otomatis dari GitHub Release setiap 10 menit (atau lewat tombol Tarik APK Terbaru dari GitHub)."
+            exit 0
+          fi
+          TARGET_URL="${CASAOS_URL:-https://ifp.adminbkc.web.id}"
+          echo "[INFO] Mengunggah APK langsung ke ${TARGET_URL%/}/api/apk/upload ..."
+          curl -fsS --max-time 120 -X POST \
+            -H "Authorization: Bearer ${CASAOS_API_TOKEN}" \
+            -H "X-Requested-With: ifp-admin" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary @release-apk/IFP-SMK-BKC-Ciawi.apk \
+            "${TARGET_URL%/}/api/apk/upload"
+          echo ""
+          echo "[OK] APK langsung terunggah ke server CasaOS & aktif di menu Unduh APK!"
+
