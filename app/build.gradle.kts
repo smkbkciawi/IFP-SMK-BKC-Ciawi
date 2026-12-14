@@ -16,8 +16,10 @@ android {
     applicationId = "com.aistudio.ifpguard.vxrkmt"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val appVersionCode = (System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 2).coerceAtLeast(2)
+    val appVersionName = System.getenv("APP_VERSION_NAME")?.trim()?.takeIf { it.isNotBlank() } ?: "1.$appVersionCode"
+    versionCode = appVersionCode
+    versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

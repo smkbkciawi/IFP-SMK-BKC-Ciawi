@@ -103,7 +103,17 @@ data class HealthResponse(
     val server: String? = null,
     val serverTimeMillis: Long? = null,
     val botUsername: String? = null,
-    val announcement: String? = null
+    val announcement: String? = null,
+    val apkAvailable: Boolean = false,
+    val apkFilename: String? = null,
+    val apkSizeBytes: Long = 0L,
+    val apkUpdatedAtMillis: Long = 0L,
+    val apkVersionCode: Int = 0,
+    val apkVersionName: String? = null,
+    val apkSha256: String? = null,
+    val otaAutoUpdateEnabled: Boolean = true,
+    val otaWindowHoursWib: String? = null,
+    val otaTriggerId: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
@@ -160,7 +170,18 @@ data class DeviceStatusDto(
     val updatedAtMillis: Long = 0L,
     val source: String? = null,
     val activeTeacherName: String? = null,
-    val announcement: String? = null
+    val announcement: String? = null,
+    val appVersionCode: Int = 0,
+    val appVersionName: String? = null,
+    val isDeviceOwner: Boolean = false,
+    val latestApkVersionCode: Int = 0,
+    val latestApkVersionName: String? = null,
+    val latestApkSha256: String? = null,
+    val latestApkSizeBytes: Long = 0L,
+    val latestApkUpdatedAtMillis: Long = 0L,
+    val otaAutoUpdateEnabled: Boolean = true,
+    val otaWindowHoursWib: String? = null,
+    val otaTriggerId: Int = 0
 )
 
 @JsonClass(generateAdapter = true)

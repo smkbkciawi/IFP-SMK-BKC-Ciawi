@@ -60,6 +60,10 @@ jobs:
       - name: Build Debug APK
         run: |
           chmod +x gradlew
+          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+          export APP_VERSION_CODE=$((100 + RUN_NUM))
+          export APP_VERSION_NAME="1.${RUN_NUM}"
+          echo "Building APK versionName=${APP_VERSION_NAME} versionCode=${APP_VERSION_CODE}"
           ./gradlew :app:assembleDebug --stacktrace
 
       - name: Prepare clean APK filename

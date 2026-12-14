@@ -217,6 +217,7 @@ private fun IfpGuardAppRoot(
                         onCleanDummyTeachersQuick = viewModel::cleanDummyTeachersQuick,
                         onReleaseKioskMaintenance = viewModel::releaseKioskForMaintenance,
                         onReapplyKioskHardening = viewModel::reapplyKioskHardening,
+                        onInstallAppUpdate = viewModel::installAvailableAppUpdate,
                         onSave = viewModel::saveAdminSettings,
                         onBack = viewModel::closeAdminSettings,
                         onShowMessage = viewModel::showMessage
@@ -246,6 +247,7 @@ private fun IfpGuardAppRoot(
                         onMarkSupportChatRead = viewModel::markSupportChatRead,
                         onOpenAdmin = viewModel::openAdminPinDialog,
                         onLogout = viewModel::logoutTeacherMode,
+                        onInstallAppUpdate = viewModel::installAvailableAppUpdate,
                         onShowMessage = viewModel::showMessage
                     )
                 }

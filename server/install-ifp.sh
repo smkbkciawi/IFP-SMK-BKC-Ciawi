@@ -94,11 +94,14 @@ let state = {
   supportMessages: [],
   announcement: DEFAULT_ANN,
   offlineAlertEnabled: true,
+  otaTriggerId: 0,
   settings: {
     telegramBotToken: ENV_TG_TOKEN,
     adminChatIds: ENV_ADMIN_IDS,
     offlineAlertMinutes: ENV_OFFLINE_MIN,
-    schoolHoursWib: ENV_SCHOOL_HOURS
+    schoolHoursWib: ENV_SCHOOL_HOURS,
+    otaAutoUpdateEnabled: true,
+    otaWindowHoursWib: '15-22'
   }
 };
 try {
@@ -111,11 +114,14 @@ try {
     state.supportMessages = Array.isArray(parsed.supportMessages) ? parsed.supportMessages.slice(-200) : [];
     if (typeof parsed.announcement === 'string' && parsed.announcement.trim()) state.announcement = parsed.announcement.trim();
     if (typeof parsed.offlineAlertEnabled === 'boolean') state.offlineAlertEnabled = parsed.offlineAlertEnabled;
+    if (Number(parsed.otaTriggerId) > 0) state.otaTriggerId = Math.floor(Number(parsed.otaTriggerId));
     if (parsed.settings && typeof parsed.settings === 'object') {
       if (typeof parsed.settings.telegramBotToken === 'string') state.settings.telegramBotToken = parsed.settings.telegramBotToken.trim();
       if (typeof parsed.settings.adminChatIds === 'string') state.settings.adminChatIds = parsed.settings.adminChatIds.trim();
       if (Number(parsed.settings.offlineAlertMinutes) >= 1) state.settings.offlineAlertMinutes = Math.max(1, Math.min(120, Number(parsed.settings.offlineAlertMinutes)));
       if (typeof parsed.settings.schoolHoursWib === 'string' && parsed.settings.schoolHoursWib.trim()) state.settings.schoolHoursWib = parsed.settings.schoolHoursWib.trim();
+      if (typeof parsed.settings.otaAutoUpdateEnabled === 'boolean') state.settings.otaAutoUpdateEnabled = parsed.settings.otaAutoUpdateEnabled;
+      if (typeof parsed.settings.otaWindowHoursWib === 'string' && parsed.settings.otaWindowHoursWib.trim()) state.settings.otaWindowHoursWib = parsed.settings.otaWindowHoursWib.trim();
     }
   }
 } catch (e) { console.error('Load error:', e.message); }
@@ -217,11 +223,15 @@ function verifyQrSignature(deviceId, slot, sigHex) {
 function getDevice(id, roomName) {
   const cleanId = String(id || 'X-FARMASI-1').toUpperCase().replace(/[^A-Z0-9-]/g, '-');
   if (!state.devices[cleanId]) {
-    state.devices[cleanId] = { deviceId: cleanId, roomName: roomName || cleanId, locked: true, expiresAtMillis: 0, updatedAtMillis: Date.now(), lastSeenAtMillis: 0, offlineAlerted: false, source: 'init', activeTeacherName: '' };
+    state.devices[cleanId] = { deviceId: cleanId, roomName: roomName || cleanId, locked: true, expiresAtMillis: 0, updatedAtMillis: Date.now(), lastSeenAtMillis: 0, offlineAlerted: false, source: 'init', activeTeacherName: '', appVersionCode: 0, appVersionName: '', isDeviceOwner: false, otaTriggerId: 0 };
   }
   const d = state.devices[cleanId];
   if (typeof d.lastSeenAtMillis !== 'number') d.lastSeenAtMillis = 0;
   if (typeof d.offlineAlerted !== 'boolean') d.offlineAlerted = false;
+  if (typeof d.appVersionCode !== 'number') d.appVersionCode = 0;
+  if (typeof d.appVersionName !== 'string') d.appVersionName = '';
+  if (typeof d.isDeviceOwner !== 'boolean') d.isDeviceOwner = false;
+  if (typeof d.otaTriggerId !== 'number') d.otaTriggerId = 0;
   if (roomName) d.roomName = String(roomName);
   if (!d.locked && d.expiresAtMillis > 0 && Date.now() >= d.expiresAtMillis) {
     d.locked = true; d.expiresAtMillis = 0; d.activeTeacherName = ''; d.updatedAtMillis = Date.now(); d.source = 'timeout';
@@ -510,17 +520,118 @@ function send(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+let apkMetaCache = { key: '', versionCode: 0, versionName: '', sha256: '' };
+
+function parseAxmlManifestVersion(buf) {
+  let versionCode = 0;
+  let versionName = '';
+  try {
+    if (!buf || buf.length < 16 || buf.readUInt16LE(0) !== 0x0003) return { versionCode, versionName };
+    const strings = [];
+    const resIds = [];
+    let pos = buf.readUInt16LE(2);
+    while (pos + 8 <= buf.length) {
+      const type = buf.readUInt16LE(pos);
+      const hdrSize = buf.readUInt16LE(pos + 2);
+      const chunkSize = buf.readUInt32LE(pos + 4);
+      if (chunkSize < 8 || pos + chunkSize > buf.length) break;
+      if (type === 0x0001 && pos + 28 <= buf.length) {
+        const strCount = buf.readUInt32LE(pos + 8);
+        const flags = buf.readUInt32LE(pos + 16);
+        const isUtf8 = (flags & 0x00000100) !== 0;
+        const stringsStart = pos + buf.readUInt32LE(pos + 20);
+        for (let i = 0; i < strCount; i++) {
+          const offPos = pos + hdrSize + i * 4;
+          if (offPos + 4 > buf.length) break;
+          let sOff = stringsStart + buf.readUInt32LE(offPos);
+          if (sOff >= buf.length) { strings.push(''); continue; }
+          if (isUtf8) {
+            let b0 = buf[sOff++]; if (b0 & 0x80) sOff++;
+            let len = buf[sOff++]; if (len & 0x80) len = ((len & 0x7f) << 8) | buf[sOff++];
+            strings.push(buf.subarray(sOff, Math.min(buf.length, sOff + len)).toString('utf8'));
+          } else {
+            let len = buf.readUInt16LE(sOff); sOff += 2;
+            if (len & 0x8000) { len = ((len & 0x7fff) << 16) | buf.readUInt16LE(sOff); sOff += 2; }
+            strings.push(buf.subarray(sOff, Math.min(buf.length, sOff + len * 2)).toString('utf16le'));
+          }
+        }
+      } else if (type === 0x0180) {
+        for (let p = pos + hdrSize; p + 4 <= pos + chunkSize; p += 4) resIds.push(buf.readUInt32LE(p));
+      } else if (type === 0x0102 && pos + 36 <= buf.length) {
+        const nameIdx = buf.readInt32LE(pos + 20);
+        const tagName = (nameIdx >= 0 && nameIdx < strings.length) ? strings[nameIdx] : '';
+        if (tagName === 'manifest') {
+          const attrStart = buf.readUInt16LE(pos + 24);
+          const attrSize = buf.readUInt16LE(pos + 26) || 20;
+          const attrCount = buf.readUInt16LE(pos + 28);
+          let aPos = pos + hdrSize + attrStart;
+          for (let i = 0; i < attrCount && aPos + 20 <= pos + chunkSize; i++, aPos += attrSize) {
+            const aNameIdx = buf.readInt32LE(aPos + 4);
+            const aRawValIdx = buf.readInt32LE(aPos + 8);
+            const valType = buf[aPos + 15];
+            const valData = buf.readInt32LE(aPos + 16);
+            const resId = (aNameIdx >= 0 && aNameIdx < resIds.length) ? resIds[aNameIdx] : 0;
+            const aName = (aNameIdx >= 0 && aNameIdx < strings.length) ? strings[aNameIdx] : '';
+            if (resId === 0x0101021b || aName === 'versionCode') {
+              if (valType === 0x10 || valType === 0x11) versionCode = valData;
+            } else if (resId === 0x0101021c || aName === 'versionName') {
+              if (valType === 0x03 && valData >= 0 && valData < strings.length) versionName = strings[valData];
+              else if (aRawValIdx >= 0 && aRawValIdx < strings.length) versionName = strings[aRawValIdx];
+            }
+          }
+          break;
+        }
+      }
+      pos += chunkSize;
+    }
+  } catch {}
+  return { versionCode, versionName };
+}
+
+function readApkMetadata(filePath, sizeBytes, updatedAtMillis) {
+  const key = filePath + '|' + sizeBytes + '|' + updatedAtMillis;
+  if (apkMetaCache.key === key) return apkMetaCache;
+  let versionCode = 0;
+  let versionName = '';
+  let sha256 = '';
+  try {
+    const fileBuf = fs.readFileSync(filePath);
+    sha256 = crypto.createHash('sha256').update(fileBuf).digest('hex');
+    const entries = unzipEntries(fileBuf);
+    const manifestBuf = entries.get('AndroidManifest.xml');
+    if (manifestBuf) {
+      const parsed = parseAxmlManifestVersion(manifestBuf);
+      versionCode = Number(parsed.versionCode || 0);
+      versionName = String(parsed.versionName || '');
+    }
+  } catch {}
+  apkMetaCache = { key, versionCode, versionName, sha256 };
+  return apkMetaCache;
+}
+
+function getOtaAutoEnabled() {
+  return !(state.settings && state.settings.otaAutoUpdateEnabled === false);
+}
+function getOtaWindowHoursWib() {
+  return String((state.settings && state.settings.otaWindowHoursWib) || '15-22').trim() || '15-22';
+}
+
 function resolveApkInfo() {
   try {
     if (fs.existsSync(APK_FILE)) {
       const st = fs.statSync(APK_FILE);
       if (st.isFile() && st.size > 0) {
+        const mtime = Math.floor(st.mtimeMs || Date.now());
+        const meta = readApkMetadata(APK_FILE, st.size, mtime);
         return {
           available: true,
           filePath: APK_FILE,
           filename: path.basename(APK_FILE),
           sizeBytes: st.size,
-          updatedAtMillis: Math.floor(st.mtimeMs || Date.now())
+          updatedAtMillis: mtime,
+          versionCode: meta.versionCode,
+          versionName: meta.versionName,
+          sha256: meta.sha256
         };
       }
     }
@@ -539,14 +650,15 @@ function resolveApkInfo() {
         .sort((a, b) => b.mtime - a.mtime);
       if (candidates.length > 0) {
         const best = candidates[0];
-        return { available: true, filePath: best.full, filename: best.f, sizeBytes: best.size, updatedAtMillis: best.mtime };
+        const meta = readApkMetadata(best.full, best.size, best.mtime);
+        return { available: true, filePath: best.full, filename: best.f, sizeBytes: best.size, updatedAtMillis: best.mtime, versionCode: meta.versionCode, versionName: meta.versionName, sha256: meta.sha256 };
       }
     }
   } catch {}
   if (APK_DOWNLOAD_URL && /^https?:\/\//i.test(APK_DOWNLOAD_URL)) {
-    return { available: true, externalUrl: APK_DOWNLOAD_URL, filename: 'IFP-SMK-BKC-Ciawi.apk', sizeBytes: 0, updatedAtMillis: 0 };
+    return { available: true, externalUrl: APK_DOWNLOAD_URL, filename: 'IFP-SMK-BKC-Ciawi.apk', sizeBytes: 0, updatedAtMillis: 0, versionCode: 0, versionName: '', sha256: '' };
   }
-  return { available: false, filename: 'IFP-SMK-BKC-Ciawi.apk', sizeBytes: 0, updatedAtMillis: 0 };
+  return { available: false, filename: 'IFP-SMK-BKC-Ciawi.apk', sizeBytes: 0, updatedAtMillis: 0, versionCode: 0, versionName: '', sha256: '' };
 }
 
 function xmlDecode(s) {
@@ -880,7 +992,7 @@ const ADMIN_HTML = [
   '<div class="card"><div class="card-accent"></div><div class="card-h"><span>Token Dinamis Panel IFP (TOTP Offline)</span><div class="item-acts"><span id="dashBotBadge" class="badge b-neu">Bot: Cek...</span><button class="btn btn-out btn-sm" id="toggleDashTotpBtn">Tampilkan</button></div></div><div class="card-b"><div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><strong id="dashTotpCode" class="totp-val">• • • • • •</strong><span id="dashTotpInfo" class="muted">Berlaku di semua panel kelas (tetap aktif meski Wi-Fi putus).</span></div></div></div>',
   '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h">Pengumuman Layar Kunci IFP 75"</div><div class="card-b"><div class="row" style="margin-bottom:0"><input id="annIn" placeholder="Info sekolah yang tampil di semua layar kunci IFP..."><button class="btn btn-ok" id="saveAnnBtn">Simpan Info</button></div></div></div>',
   '<div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span>Status Panel Kelas (CasaOS Live)</span><button class="btn btn-out btn-sm" id="goDevicesBtn">Kelola Semua Panel</button></div><div class="card-b" id="dashRows"></div></div>',
-  '<div class="card"><div class="card-accent"></div><div class="card-h"><span>File Aplikasi Android (APK Panel IFP)</span><span id="apkStatusBadge" class="badge b-neu">Memeriksa...</span></div><div class="card-b"><div class="row"><input id="apkFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-info" id="uploadApkBtn">Unggah APK ke Server</button></div><div class="muted">File APK yang diunggah langsung bisa diunduh lewat tombol "Unduh APK" di bagian atas web.</div></div></div>',
+  '<div class="card"><div class="card-accent"></div><div class="card-h"><span>File Aplikasi Android & Auto-Update Panel IFP (OTA)</span><span id="apkStatusBadge" class="badge b-neu">Memeriksa...</span></div><div class="card-b"><div class="row"><input id="apkFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-info" id="uploadApkBtn">Unggah APK ke Server</button><button class="btn btn-ok" id="otaTriggerAllBtn">Update Semua Panel IFP Sekarang</button></div><div id="otaHintTxt" class="muted">Unggah 1x APK terbaru di sini: semua Panel IFP (Device Owner) akan <b>update otomatis diam-diam saat layar terkunci di jam sore (15–22 WIB)</b>, atau langsung sekarang lewat tombol Update Semua Panel.</div></div></div>',
   '</section>',
   '<section id="tab-classes" class="hide">',
   '<div class="card"><div class="card-accent"></div><div class="card-h"><span>Tambah / Impor Identitas Kelas</span><a class="btn btn-info btn-sm" href="/api/classes/template.csv">Unduh Template (.csv)</a></div><div class="card-b">',
@@ -908,9 +1020,10 @@ const ADMIN_HTML = [
   '<div id="tgTokHint" class="muted" style="margin:-6px 0 12px">Status token: belum diisi</div>',
   '<div class="row"><input id="setAdminIds" placeholder="Chat ID Admin Telegram (angka, pisah koma jika lebih dari satu, mis. 123456789)"></div>',
   '<div class="row" style="margin-bottom:0"><button class="btn btn-ok" id="saveTgBtn">Simpan & Aktifkan Bot</button><button class="btn btn-info" id="testTgBtn">Tes Kirim Telegram</button><button class="btn btn-out-red" id="clearTgBtn">Nonaktifkan Bot</button></div></div></div>',
-  '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h">Notifikasi Panel Offline & Jam Sekolah (WIB)</div><div class="card-b">',
-  '<label style="display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;margin-bottom:12px;cursor:pointer"><input id="setOffAlert" type="checkbox" style="width:18px;height:18px;flex:0 0 auto;min-width:18px"> Kirim peringatan Telegram jika Panel IFP offline / kabel dicabut</label>',
-  '<div class="row" style="margin-bottom:0"><input id="setOffMin" type="number" min="1" max="120" placeholder="Batas menit offline (default 2)"><input id="setHours" placeholder="Jam Sekolah WIB (default 06-17)"><button class="btn btn-ok" id="saveAlertBtn">Simpan Pengaturan Alert</button></div></div></div>',
+  '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h">Notifikasi Panel Offline, Jam Sekolah & Auto-Update OTA (WIB)</div><div class="card-b">',
+  '<label style="display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;margin-bottom:10px;cursor:pointer"><input id="setOffAlert" type="checkbox" style="width:18px;height:18px;flex:0 0 auto;min-width:18px"> Kirim peringatan Telegram jika Panel IFP offline / kabel dicabut</label>',
+  '<label style="display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;margin-bottom:12px;cursor:pointer"><input id="setOtaAuto" type="checkbox" style="width:18px;height:18px;flex:0 0 auto;min-width:18px"> Aktifkan Auto-Update APK otomatis di Panel IFP (saat layar terkunci)</label>',
+  '<div class="row" style="margin-bottom:0"><input id="setOffMin" type="number" min="1" max="120" placeholder="Batas menit offline (default 2)"><input id="setHours" placeholder="Jam Sekolah WIB (default 06-17)"><input id="setOtaHours" placeholder="Jam Update Sore WIB (default 15-22)"><button class="btn btn-ok" id="saveAlertBtn">Simpan Pengaturan</button></div></div></div>',
   '<div class="card acc-blue"><div class="card-accent"></div><div class="card-h">Sinkronisasi APK, Tautan Cepat & Cadangan Data</div><div class="card-b">',
   '<div class="row"><button class="btn btn-info" id="copyPortalBtn">Salin Link Portal Guru (/guru)</button><button class="btn btn-ok" id="copyApkBtn">Salin Link Unduh APK</button><button class="btn btn-sec" id="downloadBackupBtn">Unduh Backup Data (.json)</button></div>',
   '<div class="muted"><b>Domain Utama:</b> https://ifp.adminbkc.web.id<br><b>Cadangan LAN Sekolah:</b> http://192.168.30.2:8788<br><b>Portal Guru (HP Tanpa Blokir Play Protect):</b> https://ifp.adminbkc.web.id/guru<br><b>Sinkronisasi 2 Arah:</b> Pastikan <b>API Token Sekolah</b> yang sama telah dimasukkan di APK Panel IFP (Menu Admin → Server & Sistem), maka data kelas, guru, pengumuman & token TOTP otomatis sama di Web dan APK.</div></div></div>',
@@ -953,13 +1066,14 @@ const ADMIN_HTML = [
   'function renderCardModal(){const ed=$("cardEditList"),prev=$("cardPreviewGrid");ed.textContent="";prev.textContent="";cardDrafts.forEach((item,idx)=>{const row=document.createElement("div");row.className="card-edit-row";const nm=document.createElement("strong");nm.style.minWidth="170px";nm.style.flex="1";nm.textContent=item.name+" (@"+(item.username||"-")+")";const inp=document.createElement("input");inp.placeholder="Token 6 digit (opsional)";inp.maxLength=6;inp.style.maxWidth="185px";inp.style.minWidth="140px";inp.value=item.token||"";inp.oninput=()=>{item.token=inp.value.replace(/\\D/g,"").slice(0,6);inp.value=item.token;if(item.token.length===6){if(item.username)knownTokens[item.username]=item.token;if(item.id)knownTokens[item.id]=item.token;}renderCardPreviewOnly();};row.appendChild(nm);row.appendChild(inp);if(item.id){row.appendChild(mkBtn("Reset Token","btn-info btn-sm",async()=>{const r=await api("/api/teachers/"+encodeURIComponent(item.id)+"/reset-token",{method:"POST"});if(r&&r.teacher&&r.teacher.token){item.token=String(r.teacher.token);knownTokens[item.id]=item.token;if(item.username)knownTokens[item.username]=item.token;renderCardModal();flash("Token baru untuk "+item.name+" siap dicetak: "+item.token);}}));}ed.appendChild(row);});renderCardPreviewOnly();}',
   'function renderCardPreviewOnly(){const prev=$("cardPreviewGrid");prev.textContent="";cardDrafts.forEach(item=>prev.appendChild(buildIdCardEl(item)));}',
   'function openCardModal(items){if(!items||!items.length){flash("Belum ada guru untuk dicetak kartunya.");return;}cardDrafts=items.map(x=>{const u=String(x.username||"").toLowerCase();const exp=x.expiresAtMillis>0;return{id:x.id||"",name:x.name||"Guru",username:u,token:String(x.token||knownTokens[x.id]||knownTokens[u]||""),badge:exp?"BERJANGKA":"GURU TETAP"};});renderCardModal();$("cardModal").classList.remove("hide");}',
-  'function renderPanelList(box,devs,withDelete){box.textContent="";if(!devs.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada panel IFP yang melapor. Masukkan API Token Sekolah di APK Panel IFP agar otomatis tampil di sini.";box.appendChild(p);return;}devs.forEach(x=>{const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const t=document.createElement("div");t.className="item-title";t.textContent=x.roomName||x.deviceId;const s=document.createElement("div");s.className="item-sub";s.textContent=x.deviceId+(x.activeTeacherName?(" · "+x.activeTeacherName):"");left.appendChild(t);left.appendChild(s);const acts=document.createElement("div");acts.className="item-acts";acts.appendChild(mkBadge(x.locked?"Terkunci":("Terbuka"+(x.activeTeacherName?(" · "+x.activeTeacherName):"")),x.locked?"b-neu":"b-gold"));acts.appendChild(mkBadge(x.online?"Online":"Offline",x.online?"b-blue":"b-red"));acts.appendChild(mkBtn("Buka 90m","btn-info btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:90,teacherName:"Admin Web"})});flash("Panel "+(x.roomName||x.deviceId)+" dibuka");loadAll();}));acts.appendChild(mkBtn("Kunci","btn-err btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_admin"})});flash("Panel "+(x.roomName||x.deviceId)+" dikunci");loadAll();}));if(withDelete){acts.appendChild(mkBtn("Hapus","btn-sec btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId),{method:"DELETE"});flash("Data panel dihapus");loadAll();}));}row.appendChild(left);row.appendChild(acts);box.appendChild(row);});}',
+  'let serverApkVerCode=0;',
+  'function renderPanelList(box,devs,withDelete){box.textContent="";if(!devs.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada panel IFP yang melapor. Masukkan API Token Sekolah di APK Panel IFP agar otomatis tampil di sini.";box.appendChild(p);return;}devs.forEach(x=>{const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const t=document.createElement("div");t.className="item-title";t.textContent=x.roomName||x.deviceId;const s=document.createElement("div");s.className="item-sub";const vLabel=x.appVersionCode>0?(" · APK v"+(x.appVersionName||"1.0")+" (b"+x.appVersionCode+")"):"";s.textContent=x.deviceId+(x.activeTeacherName?(" · "+x.activeTeacherName):"")+vLabel;left.appendChild(t);left.appendChild(s);const acts=document.createElement("div");acts.className="item-acts";acts.appendChild(mkBadge(x.locked?"Terkunci":("Terbuka"+(x.activeTeacherName?(" · "+x.activeTeacherName):"")),x.locked?"b-neu":"b-gold"));acts.appendChild(mkBadge(x.online?"Online":"Offline",x.online?"b-blue":"b-red"));if(x.isDeviceOwner)acts.appendChild(mkBadge("Kiosk","b-blue"));const needsOta=serverApkVerCode>0&&Number(x.appVersionCode||0)<serverApkVerCode;if(needsOta){acts.appendChild(mkBtn("Update APK","btn-ok btn-sm",async()=>{await api("/api/ota/trigger",{method:"POST",body:JSON.stringify({deviceId:x.deviceId})});flash("Perintah update OTA dikirim ke "+(x.roomName||x.deviceId)+" (otomatis jalan saat terkunci).");loadAll(false);}));}acts.appendChild(mkBtn("Buka 90m","btn-info btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:90,teacherName:"Admin Web"})});flash("Panel "+(x.roomName||x.deviceId)+" dibuka");loadAll();}));acts.appendChild(mkBtn("Kunci","btn-err btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_admin"})});flash("Panel "+(x.roomName||x.deviceId)+" dikunci");loadAll();}));if(withDelete){acts.appendChild(mkBtn("Hapus","btn-sec btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId),{method:"DELETE"});flash("Data panel dihapus");loadAll();}));}row.appendChild(left);row.appendChild(acts);box.appendChild(row);});}',
   'async function loadAll(isAuto){const [h,d,c,t,s,cfg,tok]=await Promise.all([api("/api/health"),api("/api/devices"),api("/api/classes"),api("/api/teachers"),api("/api/support/messages"),api("/api/settings"),api("/api/totp/current")]);',
   'const activeEl=document.activeElement;',
   'if(h&&typeof h.announcement==="string"&&activeEl!==$("annIn"))$("annIn").value=h.announcement;',
-  'if(h){const ab=$("apkStatusBadge");const ok=Boolean(h.apkAvailable);ab.className="badge "+(ok?"b-blue":"b-neu");const mb=h.apkSizeBytes>0?(" ("+(h.apkSizeBytes/1048576).toFixed(2)+" MB)"):"";const dt=h.apkUpdatedAtMillis>0?(" · "+new Date(h.apkUpdatedAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"";ab.textContent=ok?("Siap Diunduh"+mb+dt):"Belum Diunggah";const vq=h.apkUpdatedAtMillis>0?("?v="+h.apkUpdatedAtMillis):"";document.querySelectorAll("a[href^=\\"/download/apk\\"]").forEach(a=>{a.href="/download/apk"+vq;});}',
+  'if(h){serverApkVerCode=Number(h.apkVersionCode||0);const ab=$("apkStatusBadge");const ok=Boolean(h.apkAvailable);ab.className="badge "+(ok?"b-blue":"b-neu");const verTxt=h.apkVersionCode>0?("v"+(h.apkVersionName||"1.0")+" (Build "+h.apkVersionCode+") "):"";const mb=h.apkSizeBytes>0?(" · "+(h.apkSizeBytes/1048576).toFixed(2)+" MB"):"";const dt=h.apkUpdatedAtMillis>0?(" · "+new Date(h.apkUpdatedAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"";ab.textContent=ok?(verTxt+"Siap"+mb+dt):"Belum Diunggah";const vq=h.apkUpdatedAtMillis>0?("?v="+h.apkUpdatedAtMillis):"";document.querySelectorAll("a[href^=\\"/download/apk\\"]").forEach(a=>{a.href="/download/apk"+vq;});const ow=h.otaWindowHoursWib||"15-22";const otaHint=$("otaHintTxt");if(otaHint)otaHint.innerHTML=h.otaAutoUpdateEnabled!==false?("Unggah 1x APK terbaru di sini: semua Panel IFP (Device Owner) otomatis <b>update diam-diam saat layar terkunci pada jam "+ow+" WIB</b>, atau langsung sekarang lewat tombol Update Semua Panel."):("Auto-update terjadwal sedang nonaktif. Gunakan tombol <b>Update Semua Panel IFP Sekarang</b> untuk memperbarui IFP saat terkunci.");}',
   'if(tok){dashTotpRaw=tok.code||"";dashTotpRem=Number(tok.remainingSeconds||0);renderDashTotp();}',
-  'if(cfg){const tgOk=Boolean(cfg.telegramConfigured);const bTxt=tgOk?(cfg.botUsername?("Aktif: @"+cfg.botUsername):"Token Tersimpan"):"Belum Diatur";const tb=$("tgStatusBadge");tb.textContent=bTxt;tb.className="badge "+(tgOk?"b-blue":"b-neu");const db=$("dashBotBadge");db.textContent="Bot: "+bTxt;db.className="badge "+(tgOk?"b-blue":"b-neu");$("tgTokHint").textContent=tgOk?("Token tersimpan: "+cfg.telegramTokenPreview+(cfg.botUsername?(" (@"+cfg.botUsername+")"):"")+" — kosongkan kolom token jika hanya mengubah Chat ID."):"Status token: belum diisi.";if(!isAuto||(activeEl!==$("setAdminIds")&&activeEl!==$("setOffMin")&&activeEl!==$("setHours"))){$("setAdminIds").value=cfg.adminChatIds||"";$("setOffAlert").checked=Boolean(cfg.offlineAlertEnabled);$("setOffMin").value=String(cfg.offlineAlertMinutes||2);$("setHours").value=cfg.schoolHoursWib||"06-17";}}',
+  'if(cfg){const tgOk=Boolean(cfg.telegramConfigured);const bTxt=tgOk?(cfg.botUsername?("Aktif: @"+cfg.botUsername):"Token Tersimpan"):"Belum Diatur";const tb=$("tgStatusBadge");tb.textContent=bTxt;tb.className="badge "+(tgOk?"b-blue":"b-neu");const db=$("dashBotBadge");db.textContent="Bot: "+bTxt;db.className="badge "+(tgOk?"b-blue":"b-neu");$("tgTokHint").textContent=tgOk?("Token tersimpan: "+cfg.telegramTokenPreview+(cfg.botUsername?(" (@"+cfg.botUsername+")"):"")+" — kosongkan kolom token jika hanya mengubah Chat ID."):"Status token: belum diisi.";if(!isAuto||(activeEl!==$("setAdminIds")&&activeEl!==$("setOffMin")&&activeEl!==$("setHours")&&activeEl!==$("setOtaHours"))){$("setAdminIds").value=cfg.adminChatIds||"";$("setOffAlert").checked=Boolean(cfg.offlineAlertEnabled);$("setOffMin").value=String(cfg.offlineAlertMinutes||2);$("setHours").value=cfg.schoolHoursWib||"06-17";$("setOtaAuto").checked=cfg.otaAutoUpdateEnabled!==false;$("setOtaHours").value=cfg.otaWindowHoursWib||"15-22";}}',
   'const devs=d.devices||[],clss=c.classes||[],ts=t.teachers||[],msgs=s.messages||[];allTeachersCache=ts;',
   '$("kPanels").textContent=devs.length;$("kOpen").textContent=devs.filter(x=>!x.locked).length;$("kClasses").textContent=clss.length;$("kTeachers").textContent=ts.filter(x=>x.active).length;',
   '$("clsCountHdr").textContent="Daftar Kelas ("+clss.length+")";$("tCountHdr").textContent="Guru Terdaftar ("+ts.length+")";',
@@ -987,9 +1101,10 @@ const ADMIN_HTML = [
   '$("saveTgBtn").onclick=async()=>{const telegramBotToken=$("setTgTok").value.trim();const adminChatIds=$("setAdminIds").value.trim();const payload={adminChatIds};if(telegramBotToken)payload.telegramBotToken=telegramBotToken;const r=await api("/api/settings",{method:"POST",body:JSON.stringify(payload)});$("setTgTok").value="";flash(r.botUsername?("Bot Telegram aktif: @"+r.botUsername+"! Coba tekan Tes Kirim Telegram."):(r.telegramError?("Tersimpan, tetapi cek token: "+r.telegramError):"Pengaturan Bot Telegram tersimpan."));loadAll(false);};',
   '$("clearTgBtn").onclick=async()=>{await api("/api/settings",{method:"POST",body:JSON.stringify({clearTelegramToken:true})});$("setTgTok").value="";flash("Token Bot Telegram dihapus / dinonaktifkan.");loadAll(false);};',
   '$("testTgBtn").onclick=async()=>{const r=await api("/api/settings/telegram-test",{method:"POST"});flash(r.ok?("Berhasil! Pesan tes terkirim ke "+r.sentCount+" Admin Telegram (@"+(r.botUsername||"bot")+")."):("Gagal tes Telegram: "+(r.error||"Periksa Token Bot & Chat ID Admin, pastikan sudah klik Start di bot.")));};',
-  '$("saveAlertBtn").onclick=async()=>{const offlineAlertEnabled=$("setOffAlert").checked;const offlineAlertMinutes=Number($("setOffMin").value||2);const schoolHoursWib=$("setHours").value.trim()||"06-17";await api("/api/settings",{method:"POST",body:JSON.stringify({offlineAlertEnabled,offlineAlertMinutes,schoolHoursWib})});flash("Pengaturan notifikasi offline & jam sekolah tersimpan.");loadAll(false);};',
+  '$("saveAlertBtn").onclick=async()=>{const offlineAlertEnabled=$("setOffAlert").checked;const offlineAlertMinutes=Number($("setOffMin").value||2);const schoolHoursWib=$("setHours").value.trim()||"06-17";const otaAutoUpdateEnabled=$("setOtaAuto").checked;const otaWindowHoursWib=$("setOtaHours").value.trim()||"15-22";await api("/api/settings",{method:"POST",body:JSON.stringify({offlineAlertEnabled,offlineAlertMinutes,schoolHoursWib,otaAutoUpdateEnabled,otaWindowHoursWib})});flash("Pengaturan notifikasi offline, jam sekolah & Auto-Update OTA tersimpan.");loadAll(false);};',
   '$("saveAnnBtn").onclick=async()=>{const text=$("annIn").value.trim();await api("/api/announcement",{method:"POST",body:JSON.stringify({text})});flash("Pengumuman layar IFP diperbarui & tersinkron ke semua panel");loadAll(false);};',
-  '$("uploadApkBtn").onclick=async()=>{const f=$("apkFileIn").files&&$("apkFileIn").files[0];if(!f){flash("Pilih file .apk terlebih dahulu");return;}const btn=$("uploadApkBtn");btn.disabled=true;btn.textContent="Mengunggah...";try{const h={"Content-Type":"application/octet-stream"};if(apiToken)h["Authorization"]="Bearer "+apiToken;const r=await fetch("/api/apk/upload",{method:"POST",headers:h,body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal unggah APK");$("apkFileIn").value="";flash("APK terbaru berhasil diunggah ("+(d.sizeBytes/1048576).toFixed(2)+" MB) dan langsung aktif di tombol Unduh APK!");loadAll(false);}catch(e){flash("Gagal unggah APK: "+e.message);}finally{btn.disabled=false;btn.textContent="Unggah APK ke Server";}};',
+  '$("uploadApkBtn").onclick=async()=>{const f=$("apkFileIn").files&&$("apkFileIn").files[0];if(!f){flash("Pilih file .apk terlebih dahulu");return;}const btn=$("uploadApkBtn");btn.disabled=true;btn.textContent="Mengunggah...";try{const h={"Content-Type":"application/octet-stream"};if(apiToken)h["Authorization"]="Bearer "+apiToken;const r=await fetch("/api/apk/upload",{method:"POST",headers:h,body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal unggah APK");$("apkFileIn").value="";const vInfo=d.versionCode>0?(" v"+(d.versionName||"1.0")+" (Build "+d.versionCode+")"):"";flash("APK terbaru"+vInfo+" berhasil diunggah ("+(d.sizeBytes/1048576).toFixed(2)+" MB)! Panel IFP akan otomatis update saat jam sore terkunci, atau klik Update Semua Panel Sekarang.");loadAll(false);}catch(e){flash("Gagal unggah APK: "+e.message);}finally{btn.disabled=false;btn.textContent="Unggah APK ke Server";}};',
+  '$("otaTriggerAllBtn").onclick=async()=>{const r=await api("/api/ota/trigger",{method:"POST",body:JSON.stringify({deviceId:"ALL"})});flash(r.ok?("Perintah update otomatis terkirim ke semua Panel IFP! Panel yang sedang terkunci akan mengunduh & memperbarui dirinya sendiri secara diam-diam."):("Gagal memicu update: "+(r.error||"APK belum diunggah.")));loadAll(false);};',
   '$("addClsBtn").onclick=async()=>{const name=$("clsName").value.trim();if(!name)return;await api("/api/classes",{method:"POST",body:JSON.stringify({name})});$("clsName").value="";flash("Kelas "+name+" tersimpan & otomatis sinkron ke APK!");loadAll(false);};',
   '$("clsName").addEventListener("keydown",e=>{if(e.key==="Enter")$("addClsBtn").click();});',
   '$("importClsBtn").onclick=async()=>{const f=$("clsImportFile").files&&$("clsImportFile").files[0];if(!f){flash("Pilih file Excel (.xlsx) atau .csv kelas terlebih dahulu");return;}const btn=$("importClsBtn");btn.disabled=true;btn.textContent="Mengimpor...";try{const h={"Content-Type":"application/octet-stream"};if(apiToken)h["Authorization"]="Bearer "+apiToken;const r=await fetch("/api/classes/import",{method:"POST",headers:h,body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal import kelas");$("clsImportFile").value="";flash("Berhasil mengimpor "+d.importedCount+" kelas dari file! Otomatis sinkron ke APK.");loadAll(false);}catch(e){flash("Gagal import kelas: "+e.message);}finally{btn.disabled=false;btn.textContent="Import Excel Kelas (.xlsx / .csv)";}};',
@@ -1044,7 +1159,8 @@ const TEACHER_HTML = [
   '<div style="margin-bottom:10px"><input id="gUser" placeholder="Username Guru (mis. busiti)" autocomplete="username"></div>',
   '<div class="row"><input id="gPass" type="password" placeholder="Password / Token 6 digit" style="flex:1;min-width:160px" autocomplete="current-password"><button type="button" class="btn btn-sec" id="gTogglePass">Lihat</button></div>',
   '<label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#473C2E;margin:4px 0 14px;cursor:pointer"><input id="gRemember" type="checkbox" checked style="width:18px;height:18px">Ingat saya di browser ini</label>',
-  '<button class="btn btn-gold" style="width:100%" id="gLoginBtn">Masuk Portal Guru</button><p id="gLoginErr" style="color:#B91C22;font-size:13px;font-weight:600;margin:10px 0 0;text-align:center"></p></div>',
+  '<button class="btn btn-gold" style="width:100%" id="gLoginBtn">Masuk Portal Guru</button><p id="gLoginErr" style="color:#B91C22;font-size:13px;font-weight:600;margin:10px 0 0;text-align:center"></p>',
+  '<div style="margin-top:16px;padding-top:14px;border-top:1px dashed #DFD1AA"><div style="font-size:12px;font-weight:800;color:#473C2E;margin-bottom:8px;text-align:center">Pasang di HP Anda (Pilih Salah Satu)</div><div class="row" style="margin-bottom:0"><button type="button" id="pwaInstallBtn2" class="btn btn-blue" style="flex:1;min-width:155px;font-size:13px">Pasang Web App (Nol Update)</button><a id="gApkLink" class="btn btn-sec" style="flex:1;min-width:140px;font-size:13px;text-align:center;text-decoration:none;display:inline-flex;align-items:center;justify-content:center" href="/download/apk">Unduh APK Android</a></div></div></div>',
   '<div id="gApp" class="hide"><div class="hdr"><div style="display:flex;align-items:center;gap:10px"><img src="/icon.svg" alt="SMK BKC" width="36" height="36" style="border-radius:9px;display:block;flex-shrink:0"><div><strong id="gName" style="font-size:16px">Guru</strong><div id="gMeta" class="muted">SMK Bhakti Kencana Ciawi</div></div></div>',
   '<div style="display:flex;gap:6px"><button class="btn btn-sec" id="gRefreshBtn" style="padding:8px 11px;min-height:38px;font-size:13px">Refresh</button><button class="btn btn-red" id="gLogoutBtn" style="padding:8px 11px;min-height:38px;font-size:13px">Keluar</button></div></div>',
   '<div id="gFlash" class="msg hide"></div>',
@@ -1091,8 +1207,9 @@ const TEACHER_HTML = [
   '$("gChatSend").onclick=async()=>{const text=$("gChatIn").value.trim();if(!text)return;const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);try{const r=await tApi("/api/support/messages",{method:"POST",body:JSON.stringify({text,roomName:item?item.name:""})});$("gChatIn").value="";renderChat(r.messages||[],Boolean(r.telegramDelivered));gFlash(r.telegramDelivered?"Pesan terkirim ke Telegram Admin IT":"Pesan tersimpan di Dashboard Admin");}catch(e){gFlash("Server sedang offline, pesan belum dapat dikirim.");}};',
   'if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js").catch(()=>{});}',
   'let deferredPwa=null;window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredPwa=e;});',
-  '$("pwaInstallBtn").onclick=async()=>{if(deferredPwa){deferredPwa.prompt();await deferredPwa.userChoice;deferredPwa=null;return;}const t=$("pwaTip");t.textContent="Cara pasang di HP (tanpa blokir Play Protect): di Chrome Android klik titik tiga (⋮) pojok kanan atas → pilih Tambahkan ke layar utama / Instal aplikasi. Di iPhone Safari tekan tombol Bagikan → Tambah ke Layar Utama.";t.classList.remove("hide");};',
-  'fetch("/api/health").then(r=>r.json()).then(h=>{if(h&&h.apkUpdatedAtMillis>0){document.querySelectorAll("a[href^=\\"/download/apk\\"]").forEach(a=>{a.href="/download/apk?v="+h.apkUpdatedAtMillis;});}}).catch(()=>{});',
+  'async function triggerPwaInstall(){if(deferredPwa){deferredPwa.prompt();await deferredPwa.userChoice;deferredPwa=null;return;}const t=$("pwaTip");t.textContent="Cara pasang di HP (tanpa blokir Play Protect & selalu versi terbaru): di Chrome Android klik titik tiga (⋮) pojok kanan atas → pilih Tambahkan ke layar utama / Instal aplikasi. Di iPhone Safari tekan tombol Bagikan → Tambah ke Layar Utama.";t.classList.remove("hide");}',
+  '$("pwaInstallBtn").onclick=triggerPwaInstall;if($("pwaInstallBtn2"))$("pwaInstallBtn2").onclick=triggerPwaInstall;',
+  'fetch("/api/health").then(r=>r.json()).then(h=>{if(!h)return;if(h.apkUpdatedAtMillis>0){document.querySelectorAll("a[href^=\\"/download/apk\\"]").forEach(a=>{a.href="/download/apk?v="+h.apkUpdatedAtMillis;});}const gl=$("gApkLink");if(gl&&h.apkVersionCode>0){gl.textContent="Unduh APK v"+(h.apkVersionName||"1.0");}}).catch(()=>{});',
   'const saved=loadSess();if(saved&&saved.token)enterPortal(saved);',
   '</script></body></html>'
 ].join('');
@@ -1186,7 +1303,23 @@ http.createServer((req, res) => {
   }
   if (req.method === 'GET' && cleanPath === '/api/health') {
     const apk = resolveApkInfo();
-    return send(res, 200, { ok: true, server: 'IFP SMK BKC Ciawi', serverTimeMillis: Date.now(), botUsername, announcement: state.announcement || DEFAULT_ANN, apkAvailable: apk.available, apkFilename: apk.filename, apkSizeBytes: apk.sizeBytes, apkUpdatedAtMillis: apk.updatedAtMillis || 0 });
+    return send(res, 200, {
+      ok: true,
+      server: 'IFP SMK BKC Ciawi',
+      serverTimeMillis: Date.now(),
+      botUsername,
+      announcement: state.announcement || DEFAULT_ANN,
+      apkAvailable: apk.available,
+      apkFilename: apk.filename,
+      apkSizeBytes: apk.sizeBytes,
+      apkUpdatedAtMillis: apk.updatedAtMillis || 0,
+      apkVersionCode: apk.versionCode || 0,
+      apkVersionName: apk.versionName || '',
+      apkSha256: apk.sha256 || '',
+      otaAutoUpdateEnabled: getOtaAutoEnabled(),
+      otaWindowHoursWib: getOtaWindowHoursWib(),
+      otaTriggerId: Number(state.otaTriggerId || 0)
+    });
   }
 
   if (req.method === 'POST' && cleanPath === '/api/teachers/login') {
@@ -1275,6 +1408,9 @@ http.createServer((req, res) => {
       offlineAlertEnabled: Boolean(state.offlineAlertEnabled),
       offlineAlertMinutes: getOfflineMin(),
       schoolHoursWib: getSchoolHoursWib(),
+      otaAutoUpdateEnabled: getOtaAutoEnabled(),
+      otaWindowHoursWib: getOtaWindowHoursWib(),
+      otaTriggerId: Number(state.otaTriggerId || 0),
       totpPeriodSeconds: PERIOD
     });
   }
@@ -1357,8 +1493,9 @@ http.createServer((req, res) => {
         try {
           try { if (fs.existsSync(APK_FILE)) fs.unlinkSync(APK_FILE); } catch {}
           fs.renameSync(tmpPath, APK_FILE);
-          const st = fs.statSync(APK_FILE);
-          send(res, 200, { ok: true, filename: path.basename(APK_FILE), sizeBytes: st.size, updatedAtMillis: Math.floor(st.mtimeMs || Date.now()) });
+          apkMetaCache = { key: '', versionCode: 0, versionName: '', sha256: '' };
+          const info = resolveApkInfo();
+          send(res, 200, { ok: true, filename: info.filename, sizeBytes: info.sizeBytes, updatedAtMillis: info.updatedAtMillis, versionCode: info.versionCode || 0, versionName: info.versionName || '', sha256: info.sha256 || '' });
         } catch {
           failUpload(500, 'Gagal menyimpan file APK di server');
         }
@@ -1640,6 +1777,12 @@ http.createServer((req, res) => {
       if (typeof body.schoolHoursWib === 'string' && /^\d{1,2}\s*-\s*\d{1,2}$/.test(body.schoolHoursWib.trim())) {
         state.settings.schoolHoursWib = body.schoolHoursWib.trim();
       }
+      if (typeof body.otaAutoUpdateEnabled === 'boolean') {
+        state.settings.otaAutoUpdateEnabled = body.otaAutoUpdateEnabled;
+      }
+      if (typeof body.otaWindowHoursWib === 'string' && /^\d{1,2}\s*-\s*\d{1,2}$/.test(body.otaWindowHoursWib.trim())) {
+        state.settings.otaWindowHoursWib = body.otaWindowHoursWib.trim();
+      }
       saveState();
       const tok = getTgToken();
       if (!tok) {
@@ -1708,11 +1851,52 @@ http.createServer((req, res) => {
       notifyAdmins('🔒 Darurat: Semua panel IFP (' + keys.length + ') berhasil dikunci.');
       return send(res, 200, { lockedCount: keys.length });
     }
+    if (req.method === 'POST' && cleanPath === '/api/ota/trigger') {
+      const apk = resolveApkInfo();
+      if (!apk.available || !apk.filePath) {
+        return send(res, 400, { ok: false, error: 'Unggah file APK terlebih dahulu sebelum memicu update OTA.' });
+      }
+      const targetId = String(body.deviceId || 'ALL').trim().toUpperCase();
+      if (!targetId || targetId === 'ALL') {
+        state.otaTriggerId = Math.max(Number(state.otaTriggerId || 0) + 1, Math.floor(Date.now() / 1000));
+        saveState();
+        notifyAdmins('⬆️ Perintah Update OTA (v' + (apk.versionName || 'terbaru') + ' / b' + (apk.versionCode || 0) + ') dikirim ke semua Panel IFP.');
+        return send(res, 200, { ok: true, target: 'ALL', otaTriggerId: state.otaTriggerId, versionCode: apk.versionCode || 0, versionName: apk.versionName || '' });
+      }
+      const dev = getDevice(targetId, '');
+      dev.otaTriggerId = Math.max(Number(dev.otaTriggerId || 0) + 1, Number(state.otaTriggerId || 0) + 1, Math.floor(Date.now() / 1000));
+      saveState();
+      notifyAdmins('⬆️ Perintah Update OTA dikirim ke panel ' + (dev.roomName || dev.deviceId) + '.');
+      return send(res, 200, { ok: true, target: dev.deviceId, otaTriggerId: dev.otaTriggerId, versionCode: apk.versionCode || 0, versionName: apk.versionName || '' });
+    }
     if (parts[0] === 'api' && parts[1] === 'devices' && parts[2]) {
       const dev = getDevice(parts[2], body.roomName || url.searchParams.get('roomName') || '');
       if (req.method === 'GET' && parts[3] === 'status') {
+        const qVerCode = Number(url.searchParams.get('appVersionCode') || 0);
+        const qVerName = String(url.searchParams.get('appVersionName') || '').trim();
+        const qOwner = url.searchParams.get('deviceOwner');
+        let metaChanged = false;
+        if (qVerCode > 0 && dev.appVersionCode !== qVerCode) { dev.appVersionCode = qVerCode; metaChanged = true; }
+        if (qVerName && dev.appVersionName !== qVerName) { dev.appVersionName = qVerName; metaChanged = true; }
+        if (qOwner === '1' || qOwner === 'true' || qOwner === '0' || qOwner === 'false') {
+          const isOwn = (qOwner === '1' || qOwner === 'true');
+          if (dev.isDeviceOwner !== isOwn) { dev.isDeviceOwner = isOwn; metaChanged = true; }
+        }
         markDeviceHeartbeat(dev);
-        return send(res, 200, Object.assign({}, dev, { announcement: state.announcement || DEFAULT_ANN }));
+        if (metaChanged) saveState();
+        const apk = resolveApkInfo();
+        const effectiveTrigger = Math.max(Number(state.otaTriggerId || 0), Number(dev.otaTriggerId || 0));
+        return send(res, 200, Object.assign({}, dev, {
+          announcement: state.announcement || DEFAULT_ANN,
+          latestApkVersionCode: apk.versionCode || 0,
+          latestApkVersionName: apk.versionName || '',
+          latestApkSha256: apk.sha256 || '',
+          latestApkSizeBytes: apk.sizeBytes || 0,
+          latestApkUpdatedAtMillis: apk.updatedAtMillis || 0,
+          otaAutoUpdateEnabled: getOtaAutoEnabled(),
+          otaWindowHoursWib: getOtaWindowHoursWib(),
+          otaTriggerId: effectiveTrigger
+        }));
       }
       if (req.method === 'POST' && parts[3] === 'verify') {
         markDeviceHeartbeat(dev);

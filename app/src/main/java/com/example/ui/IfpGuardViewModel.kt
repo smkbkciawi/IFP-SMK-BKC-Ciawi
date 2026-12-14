@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.ApiResult
 import com.example.data.AppConfig
 import com.example.data.AppRole
@@ -21,6 +22,8 @@ import com.example.data.TeacherEntry
 import com.example.data.UnlockSource
 import com.example.data.XlsxSpreadsheetParser
 import com.example.kiosk.KioskController
+import com.example.ota.OtaReleaseInfo
+import com.example.ota.OtaUpdateManager
 import com.example.security.QrChallengeEngine
 import com.example.security.TeacherTokenHasher
 import com.example.security.TotpEngine
@@ -98,7 +101,12 @@ data class IfpGuardUiState(
     val isSyncingWithServer: Boolean = false,
     val syncErrorMessage: String? = null,
     val lastIssuedTeacherToken: IssuedTeacherToken? = null,
-    val importedTeacherSummary: String? = null
+    val importedTeacherSummary: String? = null,
+    // OTA Self-Update state (silent Device Owner for IFP, 1-tap Update prompt for Teacher APK)
+    val availableAppUpdate: OtaReleaseInfo? = null,
+    val isInstallingOtaUpdate: Boolean = false,
+    val otaDownloadProgressPercent: Int = 0,
+    val otaStatusMessage: String? = null
 ) {
     val cooldownRemainingSeconds: Int
         get() {
@@ -560,9 +568,19 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     return
                 }
             }
+            val appContext = getApplication<Application>()
+            val isOwnerNow = KioskController.isDeviceOwner(appContext)
             when (
                 val res = callAdminApiWithLanFallback(config) { url ->
-                    apiClient.fetchDeviceStatus(url, config.casaOsApiToken, config.deviceId, config.roomName)
+                    apiClient.fetchDeviceStatus(
+                        baseUrl = url,
+                        apiToken = config.casaOsApiToken,
+                        deviceId = config.deviceId,
+                        roomName = config.roomName,
+                        appVersionCode = BuildConfig.VERSION_CODE,
+                        appVersionName = BuildConfig.VERSION_NAME,
+                        isDeviceOwner = isOwnerNow
+                    )
                 }
             ) {
                 is ApiResult.Success -> {
@@ -572,6 +590,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     if (!remoteAnn.isNullOrBlank() && remoteAnn != config.schoolAnnouncement) {
                         repository.setSchoolAnnouncement(remoteAnn)
                     }
+                    evaluateOtaUpdateFromDeviceStatus(config, remote, isOwnerNow)
                     if (config.role == AppRole.IFP && config.isSetupComplete) {
                         if (config.isLocked && remote.locked && remote.updatedAtMillis > lastObservedRemoteLockAt) {
                             lastObservedRemoteLockAt = remote.updatedAtMillis
@@ -1560,9 +1579,192 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     refreshSupportMessagesInternal(cfg)
+                    checkServerHealthForAppUpdate(cfg)
                 }
                 is ApiResult.HttpError, is ApiResult.NetworkError -> {
                     _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE) }
+                }
+            }
+        }
+    }
+
+    private var lastHandledOtaTriggerId: Int = 0
+    private var lastAutoOtaAttemptMillis: Long = 0L
+
+    private fun evaluateOtaUpdateFromDeviceStatus(
+        config: AppConfig,
+        remote: DeviceStatusDto,
+        isDeviceOwner: Boolean
+    ) {
+        val hasNewerApk = remote.latestApkVersionCode > BuildConfig.VERSION_CODE &&
+            remote.latestApkSizeBytes > 100_000L
+        if (!hasNewerApk) {
+            if (_uiState.value.availableAppUpdate != null) {
+                _uiState.update { it.copy(availableAppUpdate = null) }
+            }
+            return
+        }
+        val release = OtaReleaseInfo(
+            versionCode = remote.latestApkVersionCode,
+            versionName = remote.latestApkVersionName?.takeIf { it.isNotBlank() } ?: "1.${remote.latestApkVersionCode}",
+            sha256 = remote.latestApkSha256.orEmpty(),
+            sizeBytes = remote.latestApkSizeBytes,
+            updatedAtMillis = remote.latestApkUpdatedAtMillis,
+            autoUpdateEnabled = remote.otaAutoUpdateEnabled,
+            windowHoursWib = remote.otaWindowHoursWib?.takeIf { it.isNotBlank() } ?: "15-22",
+            triggerId = remote.otaTriggerId
+        )
+        _uiState.update { it.copy(availableAppUpdate = release) }
+
+        val canRunSilentAutoOta = config.role == AppRole.IFP &&
+            config.isSetupComplete &&
+            config.isLocked &&
+            !_uiState.value.showAdminSettings &&
+            !_uiState.value.isInstallingOtaUpdate &&
+            isDeviceOwner
+        if (!canRunSilentAutoOta) return
+
+        val now = System.currentTimeMillis()
+        val manualTriggerFired = release.triggerId > lastHandledOtaTriggerId
+        val scheduledWindowReady = release.autoUpdateEnabled &&
+            OtaUpdateManager.isWithinWibWindow(release.windowHoursWib, now) &&
+            (now - lastAutoOtaAttemptMillis >= 15 * 60_000L)
+
+        if (manualTriggerFired || scheduledWindowReady) {
+            lastHandledOtaTriggerId = maxOf(lastHandledOtaTriggerId, release.triggerId)
+            lastAutoOtaAttemptMillis = now
+            performOtaInstall(config, release, silentIfDeviceOwner = true)
+        }
+    }
+
+    private suspend fun checkServerHealthForAppUpdate(cfg: AppConfig): OtaReleaseInfo? {
+        val healthRes = callAdminApiWithLanFallback(cfg) { url -> apiClient.pingHealth(url, "") }
+        if (healthRes is ApiResult.Success) {
+            val h = healthRes.data
+            if (h.apkAvailable && h.apkVersionCode > BuildConfig.VERSION_CODE && h.apkSizeBytes > 100_000L) {
+                val release = OtaReleaseInfo(
+                    versionCode = h.apkVersionCode,
+                    versionName = h.apkVersionName?.takeIf { it.isNotBlank() } ?: "1.${h.apkVersionCode}",
+                    sha256 = h.apkSha256.orEmpty(),
+                    sizeBytes = h.apkSizeBytes,
+                    updatedAtMillis = h.apkUpdatedAtMillis,
+                    autoUpdateEnabled = h.otaAutoUpdateEnabled,
+                    windowHoursWib = h.otaWindowHoursWib?.takeIf { it.isNotBlank() } ?: "15-22",
+                    triggerId = h.otaTriggerId
+                )
+                _uiState.update { it.copy(availableAppUpdate = release) }
+                return release
+            } else {
+                _uiState.update { it.copy(availableAppUpdate = null) }
+            }
+        }
+        return null
+    }
+
+    fun installAvailableAppUpdate() {
+        if (_uiState.value.isInstallingOtaUpdate) return
+        viewModelScope.launch {
+            val cfg = repository.getCurrentConfig()
+            val release = _uiState.value.availableAppUpdate ?: checkServerHealthForAppUpdate(cfg)
+            if (release == null) {
+                showMessage("Aplikasi sudah versi terbaru (v${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}).")
+                return@launch
+            }
+            performOtaInstall(cfg, release, silentIfDeviceOwner = true)
+        }
+    }
+
+    private fun performOtaInstall(
+        cfg: AppConfig,
+        release: OtaReleaseInfo,
+        silentIfDeviceOwner: Boolean
+    ) {
+        if (_uiState.value.isInstallingOtaUpdate) return
+        viewModelScope.launch {
+            val appContext = getApplication<Application>()
+            _uiState.update {
+                it.copy(
+                    isInstallingOtaUpdate = true,
+                    otaDownloadProgressPercent = 0,
+                    otaStatusMessage = "Mengunduh pembaruan v${release.versionName}..."
+                )
+            }
+
+            // Prefer fast LAN URL first on school Wi-Fi, then fallback to Cloudflare Tunnel domain
+            val baseUrls = buildList {
+                val primary = cfg.casaOsUrl.trim().trimEnd('/').ifBlank { DEFAULT_SCHOOL_SERVER_URL }
+                if (primary.equals(DEFAULT_SCHOOL_SERVER_URL, ignoreCase = true)) {
+                    add(DEFAULT_LAN_FALLBACK_URL)
+                    add(primary)
+                } else {
+                    add(primary)
+                    add(DEFAULT_SCHOOL_SERVER_URL)
+                }
+            }.distinct()
+
+            val downloadRes = OtaUpdateManager.downloadAndVerifyApk(
+                context = appContext,
+                serverBaseUrls = baseUrls,
+                updatedAtMillis = release.updatedAtMillis,
+                expectedSha256 = release.sha256,
+                onProgress = { pct ->
+                    _uiState.update {
+                        it.copy(
+                            otaDownloadProgressPercent = pct,
+                            otaStatusMessage = "Mengunduh v${release.versionName}... $pct%"
+                        )
+                    }
+                }
+            )
+
+            downloadRes.onSuccess { apkFile ->
+                val isOwner = KioskController.isDeviceOwner(appContext)
+                if (silentIfDeviceOwner && isOwner) {
+                    _uiState.update {
+                        it.copy(otaStatusMessage = "Memasang pembaruan v${release.versionName} secara otomatis...")
+                    }
+                    val silentRes = OtaUpdateManager.installSilentlyAsDeviceOwner(appContext, apkFile)
+                    silentRes.onFailure { err ->
+                        _uiState.update {
+                            it.copy(
+                                isInstallingOtaUpdate = false,
+                                otaStatusMessage = null,
+                                statusBanner = "Update otomatis tertunda: ${err.message ?: "coba lagi nanti"}"
+                            )
+                        }
+                    }
+                } else {
+                    val launchRes = OtaUpdateManager.launchInteractiveApkInstall(appContext, apkFile)
+                    launchRes.onSuccess { openedInstaller ->
+                        _uiState.update {
+                            it.copy(
+                                isInstallingOtaUpdate = false,
+                                otaDownloadProgressPercent = 100,
+                                otaStatusMessage = null,
+                                statusBanner = if (openedInstaller) {
+                                    "Tekan 'Update' pada jendela Android (tanpa perlu hapus aplikasi lama)."
+                                } else {
+                                    "Aktifkan izin 'Izinkan dari sumber ini', lalu tekan Update Sekarang lagi."
+                                }
+                            )
+                        }
+                    }.onFailure { err ->
+                        _uiState.update {
+                            it.copy(
+                                isInstallingOtaUpdate = false,
+                                otaStatusMessage = null,
+                                statusBanner = "Gagal membuka installer: ${err.message ?: "cek penyimpanan"}"
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isInstallingOtaUpdate = false,
+                        otaStatusMessage = null,
+                        statusBanner = "Gagal mengunduh update v${release.versionName}: ${err.message ?: "cek Wi-Fi"}"
+                    )
                 }
             }
         }

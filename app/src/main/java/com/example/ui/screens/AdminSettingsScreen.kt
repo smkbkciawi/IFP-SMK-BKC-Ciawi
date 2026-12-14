@@ -99,6 +99,7 @@ import com.example.data.AppRole
 import com.example.data.ClassRoomEntry
 import com.example.data.ConnectionState
 import com.example.data.TeacherEntry
+import com.example.BuildConfig
 import com.example.kiosk.KioskController
 import com.example.security.TotpEngine
 import com.example.ui.IfpGuardUiState
@@ -154,6 +155,7 @@ fun AdminSettingsScreen(
     onCleanDummyTeachersQuick: () -> Unit,
     onReleaseKioskMaintenance: () -> Unit,
     onReapplyKioskHardening: () -> Unit,
+    onInstallAppUpdate: () -> Unit = {},
     onSave: (
         role: AppRole,
         deviceId: String,
@@ -355,6 +357,7 @@ fun AdminSettingsScreen(
                                     onSetLockOnScreenOff = onSetLockOnScreenOff,
                                     onReleaseKioskMaintenance = onReleaseKioskMaintenance,
                                     onReapplyKioskHardening = onReapplyKioskHardening,
+                                    onInstallAppUpdate = onInstallAppUpdate,
                                     onSave = onSave,
                                     onShowMessage = onShowMessage
                                 )
@@ -1384,6 +1387,7 @@ private fun AdminServerTab(
     onSetLockOnScreenOff: (Boolean) -> Unit,
     onReleaseKioskMaintenance: () -> Unit,
     onReapplyKioskHardening: () -> Unit,
+    onInstallAppUpdate: () -> Unit,
     onSave: (
         role: AppRole,
         deviceId: String,
@@ -1886,6 +1890,75 @@ private fun AdminServerTab(
                         Text("Mode Maintenance (Lepas Blokir)", color = AdminLteDanger)
                     }
                 }
+            }
+        }
+    }
+
+    // OTA Auto-Update Status & Manual Trigger Card
+    AdminLteCard(
+        title = "Pembaruan Otomatis Aplikasi (OTA)",
+        accentColor = AdminLteSuccess
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val upd = uiState.availableAppUpdate
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (upd != null) AdminLteSuccessPillBg else AdminLteNeutralPillBg,
+                border = BorderStroke(1.dp, if (upd != null) AdminLteSuccess else AdminLteBorder)
+            ) {
+                Text(
+                    text = if (upd != null) {
+                        "Tersedia Pembaruan v${upd.versionName} (Build ${upd.versionCode})"
+                    } else {
+                        "Terpasang: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · Terbaru"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (upd != null) AdminLteSuccessOnPill else AdminLteInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+            Text(
+                text = if (upd != null) {
+                    "Versi terpasang: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}). " +
+                        "Server CasaOS memiliki v${upd.versionName} (Build ${upd.versionCode}). " +
+                        if (uiState.isDeviceOwner) {
+                            "Panel IFP akan memperbarui otomatis saat layar terkunci (jam ${upd.windowHoursWib} WIB) atau tekan tombol di bawah."
+                        } else {
+                            "Tekan tombol di bawah untuk langsung memperbarui tanpa menghapus APK lama."
+                        }
+                } else {
+                    "Versi terpasang: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}). " +
+                        "Unggah APK terbaru 1x di Web Admin CasaOS agar semua Panel IFP (Device Owner) otomatis memperbarui dirinya sendiri di jam sore saat layar terkunci."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = AdminLteMuted
+            )
+            if (uiState.isInstallingOtaUpdate) {
+                Text(
+                    text = uiState.otaStatusMessage ?: "Mengunduh pembaruan... ${uiState.otaDownloadProgressPercent}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AdminLteInfo
+                )
+            }
+            Button(
+                onClick = onInstallAppUpdate,
+                enabled = !uiState.isInstallingOtaUpdate,
+                colors = ButtonDefaults.buttonColors(containerColor = AdminLteInfo, contentColor = Color.White),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("admin_check_install_ota_button")
+            ) {
+                Text(
+                    text = when {
+                        uiState.isInstallingOtaUpdate -> "Memproses Update (${uiState.otaDownloadProgressPercent}%)..."
+                        upd != null -> "Perbarui ke v${upd.versionName} Sekarang"
+                        else -> "Cek Pembaruan dari Server CasaOS"
+                    }
+                )
             }
         }
     }

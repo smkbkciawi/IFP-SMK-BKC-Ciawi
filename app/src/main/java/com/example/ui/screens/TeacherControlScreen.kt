@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -125,6 +126,7 @@ fun TeacherControlScreen(
     onMarkSupportChatRead: () -> Unit = {},
     onOpenAdmin: () -> Unit,
     onLogout: () -> Unit,
+    onInstallAppUpdate: () -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -283,6 +285,69 @@ fun TeacherControlScreen(
                                     color = MaterialTheme.colorScheme.error
                                 )
                             }
+                        }
+                    }
+                }
+
+                val pendingUpdate = uiState.availableAppUpdate
+                if (pendingUpdate != null) {
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("teacher_app_update_banner"),
+                        cornerRadius = 22.dp,
+                        highlightAccent = MaterialTheme.colorScheme.primary,
+                        contentPadding = PaddingValues(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = "Pembaruan Aplikasi Tersedia",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Update Tersedia (v${pendingUpdate.versionName})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = uiState.otaStatusMessage
+                                        ?: "Perbarui langsung tanpa menghapus aplikasi lama.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(
+                                onClick = onInstallAppUpdate,
+                                enabled = !uiState.isInstallingOtaUpdate,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("teacher_install_update_button")
+                            ) {
+                                Text(
+                                    text = if (uiState.isInstallingOtaUpdate) {
+                                        "${uiState.otaDownloadProgressPercent}%"
+                                    } else {
+                                        "Update"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                        if (uiState.isInstallingOtaUpdate) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LinearProgressIndicator(
+                                progress = { (uiState.otaDownloadProgressPercent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }

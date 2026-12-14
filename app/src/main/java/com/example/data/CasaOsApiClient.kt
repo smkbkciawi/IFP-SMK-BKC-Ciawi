@@ -119,18 +119,27 @@ class CasaOsApiClient {
         baseUrl: String,
         apiToken: String,
         deviceId: String,
-        roomName: String? = null
+        roomName: String? = null,
+        appVersionCode: Int? = null,
+        appVersionName: String? = null,
+        isDeviceOwner: Boolean? = null
     ): ApiResult<DeviceStatusDto> {
         val safeId = sanitizePathSegment(deviceId)
-        val encodedRoom = roomName?.trim()?.takeIf { it.isNotBlank() }?.let {
-            java.net.URLEncoder.encode(it, "UTF-8")
+        val params = mutableListOf<String>()
+        roomName?.trim()?.takeIf { it.isNotBlank() }?.let {
+            params.add("roomName=${java.net.URLEncoder.encode(it, "UTF-8")}")
         }
-        val path = if (encodedRoom != null) {
-            "/api/devices/$safeId/status?roomName=$encodedRoom"
-        } else {
-            "/api/devices/$safeId/status"
+        if (appVersionCode != null && appVersionCode > 0) {
+            params.add("appVersionCode=$appVersionCode")
         }
-        return get(baseUrl, path, apiToken, DeviceStatusDto::class.java)
+        appVersionName?.trim()?.takeIf { it.isNotBlank() }?.let {
+            params.add("appVersionName=${java.net.URLEncoder.encode(it, "UTF-8")}")
+        }
+        if (isDeviceOwner != null) {
+            params.add("deviceOwner=${if (isDeviceOwner) 1 else 0}")
+        }
+        val query = if (params.isNotEmpty()) "?${params.joinToString("&")}" else ""
+        return get(baseUrl, "/api/devices/$safeId/status$query", apiToken, DeviceStatusDto::class.java)
     }
 
     suspend fun verifyToken(
