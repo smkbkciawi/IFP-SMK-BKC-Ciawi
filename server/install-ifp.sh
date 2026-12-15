@@ -159,7 +159,7 @@ let state = {
     otaWindowHoursWib: '15-22'
   }
 };
-const SERVER_VERSION = '3.0-apkmenu';
+const SERVER_VERSION = '3.1-gurufix';
 const DATA_BAK_FILE = DATA_FILE + '.bak';
 const TOKEN_VAULT_KEY = crypto.createHash('sha256').update((API_TOKEN || 'bkc') + ':' + (SECRET || 'ifp') + ':tok-vault-v1').digest();
 let saveSeq = 0;
@@ -427,14 +427,40 @@ function verifyTeacherRoster(code) {
 function verifyQrSignature(deviceId, slot, sigHex) {
   if (SECRET.length < 16) return false;
   const nowSlot = Math.floor(Date.now() / 1000 / QR_ROTATION);
-  if (Math.abs(nowSlot - Number(slot)) > 1) return false;
+  if (Math.abs(nowSlot - Number(slot)) > 2) return false;
   const cleanId = String(deviceId || '').toUpperCase().replace(/[^A-Z0-9-]/g, '-');
   const expected = crypto.createHmac('sha256', SECRET).update(cleanId + ':' + Number(slot)).digest('hex').slice(0, 12);
   return safeEqualStr(expected, String(sigHex || '').toLowerCase());
 }
 
+function resolveDeviceForAction(rawId, roomName) {
+  let decodedId = String(rawId || '');
+  try { decodedId = decodeURIComponent(decodedId); } catch {}
+  const cleanId = decodedId.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '-');
+  if (cleanId && state.devices[cleanId] && Number(state.devices[cleanId].lastSeenAtMillis || 0) > 0) {
+    return getDevice(cleanId, roomName);
+  }
+  const wantRoomSlug = slugClassId(roomName || decodedId);
+  const wantRoomNorm = String(roomName || decodedId || '').trim().toLowerCase();
+  const candidates = Object.keys(state.devices)
+    .map(k => state.devices[k])
+    .filter(Boolean)
+    .sort((a, b) => Number(b.lastSeenAtMillis || 0) - Number(a.lastSeenAtMillis || 0));
+  const byRoom = candidates.find(d => {
+    const rSlug = slugClassId(d.roomName || '');
+    const rNorm = String(d.roomName || '').trim().toLowerCase();
+    return (wantRoomSlug && (rSlug === wantRoomSlug || rSlug === cleanId)) || (wantRoomNorm && rNorm === wantRoomNorm);
+  });
+  if (byRoom) {
+    return getDevice(byRoom.deviceId, '');
+  }
+  return getDevice(cleanId || decodedId, roomName);
+}
+
 function getDevice(id, roomName) {
-  const cleanId = String(id || 'X-FARMASI-1').toUpperCase().replace(/[^A-Z0-9-]/g, '-');
+  let decoded = String(id || 'X-FARMASI-1');
+  try { decoded = decodeURIComponent(decoded); } catch {}
+  const cleanId = decoded.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '-') || 'X-FARMASI-1';
   if (!state.devices[cleanId]) {
     state.devices[cleanId] = { deviceId: cleanId, roomName: roomName || cleanId, locked: true, expiresAtMillis: 0, updatedAtMillis: Date.now(), lastSeenAtMillis: 0, offlineAlerted: false, source: 'init', activeTeacherName: '', appVersionCode: 0, appVersionName: '', isDeviceOwner: false, otaTriggerId: 0 };
   }
@@ -1292,7 +1318,7 @@ const PWA_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 5
   '</svg>';
 
 const PWA_SW_JS = [
-  'const CACHE="ifp-guru-offline-v1";',
+  'const CACHE="ifp-guru-offline-v2";',
   'const ASSETS=["/guru","/manifest.webmanifest","/icon.svg"];',
   'self.addEventListener("install",e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)).catch(()=>{}));self.skipWaiting();});',
   'self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))));self.clients.claim();});',
@@ -1690,7 +1716,7 @@ const TEACHER_HTML = [
   '.qr-laser{position:absolute;left:8%;right:8%;height:3px;background:linear-gradient(90deg,transparent,#F7B500,transparent);border-radius:999px;animation:qscan 2s ease-in-out infinite}',
   '@keyframes qscan{0%,100%{top:12%}50%{top:86%}}',
   '</style></head><body>',
-  '<div class="topbar"><div class="brand-mini"><img src="/icon.svg" alt="SMK BKC"><div><div class="brand-t">Portal Guru IFP</div><div class="brand-s">SMK Bhakti Kencana Ciawi</div></div></div><button type="button" id="pwaInstallBtn" class="pill-btn">+ Layar Utama HP</button></div>',
+  '<div class="topbar"><div class="brand-mini"><img src="/icon.svg" alt="SMK BKC"><div><div class="brand-t">Portal Guru IFP</div><div class="brand-s">SMK Bhakti Kencana Ciawi · v' + SERVER_VERSION + '</div></div></div><button type="button" id="pwaInstallBtn" class="pill-btn">+ Layar Utama HP</button></div>',
   '<div class="shell">',
   '<div id="pwaTip" class="msg hide"></div>',
   '<div id="gLogin" class="glass" style="margin-top:2vh;padding:24px"><div style="text-align:center;margin-bottom:14px"><img src="/icon.svg" alt="SMK BKC" width="66" height="66" style="border-radius:18px;display:inline-block;box-shadow:0 8px 22px rgba(154,96,0,.25)"><h2 style="margin:10px 0 3px;font-size:22px;font-weight:900">Portal Guru IFP</h2><div style="color:#B91C22;font-weight:800;font-size:13px">SMK Bhakti Kencana Ciawi</div></div>',
@@ -1735,7 +1761,7 @@ const TEACHER_HTML = [
   'function getGreetingId(){const h=new Date().getHours();if(h<11)return "Selamat Pagi";if(h<15)return "Selamat Siang";if(h<18)return "Selamat Sore";return "Selamat Malam";}',
   'function updateClock(){const el=$("gClock");if(!el)return;const now=new Date();el.textContent=now.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"})+" WIB";const gr=$("gGreet");if(gr)gr.textContent=getGreetingId()+", selamat mengajar";}',
   'function parseIfpQrPayload(raw){const t=String(raw||"").trim();if(!t)return null;const m1=t.match(/[?&]start=u_([A-Za-z0-9-]+)_(\\d+)_([0-9a-fA-F]{12,16})/);if(m1)return {deviceId:m1[1],timeSlot:Number(m1[2]),signatureHex:m1[3].toLowerCase()};const m2=t.match(/ifpguard:\\/\\/unlock\\?d=([A-Za-z0-9-]+)&s=(\\d+)&k=([0-9a-fA-F]{12,16})/);if(m2)return {deviceId:m2[1],timeSlot:Number(m2[2]),signatureHex:m2[3].toLowerCase()};return null;}',
-  'async function tApi(p,opt){const h={"Content-Type":"application/json"};if(sess&&sess.token)h["Authorization"]="Bearer "+sess.token;const r=await fetch(p,Object.assign({headers:h},opt||{}));if(r.status===401||r.status===403){const body=await r.json().catch(()=>({}));if(r.status===401){logoutTeacher("Sesi habis, silakan masuk lagi.");}throw new Error(body.error||("HTTP "+r.status));}return r.json();}',
+  'async function tApi(p,opt){const h={"Content-Type":"application/json","X-Requested-With":"ifp-guru"};if(sess&&sess.token)h["Authorization"]="Bearer "+sess.token;const r=await fetch(p,Object.assign({headers:h},opt||{}));if(!r.ok){const body=await r.json().catch(()=>({}));if(r.status===401){logoutTeacher("Sesi guru habis atau token sudah diganti Admin. Silakan masuk lagi.");}const err=new Error(body.error||("HTTP "+r.status));err.status=r.status;throw err;}return r.json();}',
   '$("gTogglePass").onclick=()=>{const i=$("gPass");const s=i.type==="password";i.type=s?"text":"password";$("gTogglePass").textContent=s?"Tutup":"Lihat";};',
   '$("gPass").addEventListener("keydown",e=>{if(e.key==="Enter")$("gLoginBtn").click();});',
   '$("gChatIn").addEventListener("keydown",e=>{if(e.key==="Enter")$("gChatSend").click();});',
@@ -1743,25 +1769,27 @@ const TEACHER_HTML = [
   '$("gCopyTotp").onclick=()=>{if(!rawTotp)return;if(navigator.clipboard)navigator.clipboard.writeText(rawTotp).then(()=>gFlash("Token 6 digit disalin: "+rawTotp)).catch(()=>gFlash("Token: "+rawTotp));else gFlash("Token: "+rawTotp);};',
   'function updateLocalTotp(){updateClock();if(sess&&sess.totpSecret){const lt=localTotp(sess.totpSecret,sess.totpPeriodSeconds);if(lt){rawTotp=lt.code;totpRem=lt.rem;totpPeriod=lt.period;}}renderTotp();}',
   'function renderTotp(){$("gTotpCode").textContent=rawTotp?(showTotp?rawTotp.split("").join(" "):"• • • • • •"):"- - - - - -";const pct=totpPeriod>0?Math.max(4,Math.min(100,Math.round((totpRem/totpPeriod)*100))):100;$("gTotpBar").style.width=pct+"%";$("gTotpInfo").textContent=rawTotp?("Berganti dalam "+Math.floor(totpRem/60)+" mnt "+(totpRem%60)+" dtk · "+(isOffline?"Aktif Offline (sinkron dgn Panel IFP)":"Aman dari intipan siswa")):"Login sekali saat online agar Token Dinamis offline aktif.";}',
-  'function mergedRooms(){const m=new Map();devs.forEach(d=>m.set(d.deviceId,{id:d.deviceId,name:d.roomName||d.deviceId,dev:d}));clss.forEach(c=>{if(!m.has(c.id))m.set(c.id,{id:c.id,name:c.name||c.id,dev:null});});return Array.from(m.values());}',
+  'function normRoomKey(s){return String(s||"").trim().toUpperCase().replace(/[^A-Z0-9]+/g,"-").replace(/^-+|-+$/g,"");}',
+  'function mergedRooms(){const m=new Map();const seen=new Set();const sorted=[...devs].sort((a,b)=>(b.online?1:0)-(a.online?1:0)||(Number(b.lastSeenAtMillis||0)-Number(a.lastSeenAtMillis||0)));sorted.forEach(d=>{m.set(d.deviceId,{id:d.deviceId,name:d.roomName||d.deviceId,dev:d});const k1=normRoomKey(d.deviceId);const k2=normRoomKey(d.roomName);if(k1)seen.add(k1);if(k2)seen.add(k2);});clss.forEach(c=>{const c1=normRoomKey(c.id);const c2=normRoomKey(c.name);if(!m.has(c.id)&&!seen.has(c1)&&(!c2||!seen.has(c2))){m.set(c.id,{id:c.id,name:c.name||c.id,dev:null});}});return Array.from(m.values());}',
   'function renderNetBadge(){$("gNetDot").className="dot "+(isOffline?"dot-red":"dot-blue");$("gNetTxt").textContent=isOffline?"Offline · Token Lokal Aktif":"Terhubung ke Server";}',
   'function renderRoomStatus(){renderNetBadge();const sel=$("gRoom").value;const rooms=mergedRooms();const item=rooms.find(r=>r.id===sel)||rooms[0];const sb=$("gStatusBadges");sb.textContent="";if(!item){$("gRoomInfo").textContent=isOffline?"Server sedang offline. Gunakan Token Dinamis 6 digit di bawah langsung di layar IFP.":"Belum ada kelas terdaftar. Hubungi Admin IT.";return;}const d=item.dev;const b1=document.createElement("span");b1.className="badge";b1.style.background=(!d||d.locked)?"#B91C22":"#1554A3";b1.textContent=(!d||d.locked)?"Terkunci":"Terbuka";sb.appendChild(b1);const b2=document.createElement("span");b2.className="badge";b2.style.marginLeft="6px";b2.style.background=(d&&d.online)?"#9A6000":"#5B4E3F";b2.textContent=(d&&d.online)?"Online":"Offline";sb.appendChild(b2);if(!d||d.locked){$("gRoomInfo").textContent="Kelas "+item.name+" sedang terkunci. Scan QR di layar atau tekan Buka Layar IFP.";}else{const rem=d.expiresAtMillis>0?Math.max(0,Math.ceil((d.expiresAtMillis-Date.now())/60000))+" mnt tersisa":"Tanpa batas (sampai dikunci / IFP dimatikan)";$("gRoomInfo").textContent="Terbuka oleh "+(d.activeTeacherName||"Guru")+" · "+rem;}}',
   'function renderChat(msgs,tgOk){$("gTgBadge").textContent=tgOk?"Bot Telegram Aktif":"Server Lokal";$("gTgBadge").style.background=tgOk?"#1554A3":"#5B4E3F";const box=$("gChatList");box.textContent="";if(!msgs.length){const d=document.createElement("div");d.className="muted";d.textContent="Belum ada percakapan. Kirim pesan jika ada kendala IFP.";box.appendChild(d);return;}msgs.forEach(m=>{const b=document.createElement("div");b.className="bub "+(m.sender==="admin"?"bub-a":"bub-t");const h=document.createElement("div");h.style.fontWeight="800";h.style.fontSize="11px";h.style.marginBottom="3px";const tm=new Date(m.createdAtMillis||Date.now()).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});h.textContent=(m.sender==="admin"?(m.senderName||"Admin IT"):"Anda")+" · "+tm;const t=document.createElement("div");t.textContent=m.text||"";b.appendChild(h);b.appendChild(t);box.appendChild(b);});box.scrollTop=box.scrollHeight;}',
-  'async function refreshTeacher(){if(!sess)return;try{const [syncData,sup]=await Promise.all([tApi("/api/teacher/sync"),tApi("/api/support/messages")]);isOffline=false;$("gOfflineBar").classList.add("hide");devs=syncData.devices||[];clss=syncData.classes||[];if(syncData.totpSecret&&syncData.totpSecret!==sess.totpSecret){sess.totpSecret=syncData.totpSecret;sess.totpPeriodSeconds=Number(syncData.totpPeriodSeconds||sess.totpPeriodSeconds||900);saveSess(sess,true);}const sel=$("gRoom");const prev=sel.value;const rooms=mergedRooms();sel.textContent="";rooms.forEach(r=>{const o=document.createElement("option");o.value=r.id;o.textContent=r.name+" ("+r.id+")";sel.appendChild(o);});if(prev&&rooms.some(r=>r.id===prev))sel.value=prev;renderRoomStatus();updateLocalTotp();renderChat(sup.messages||[],Boolean(sup.telegramConnected));}catch(e){if(sess){isOffline=true;$("gOfflineBar").classList.remove("hide");renderRoomStatus();updateLocalTotp();}}}',
+  'async function refreshTeacher(){if(!sess)return;try{const [syncData,sup]=await Promise.all([tApi("/api/teacher/sync"),tApi("/api/support/messages")]);isOffline=false;$("gOfflineBar").classList.add("hide");devs=syncData.devices||[];clss=syncData.classes||[];if(syncData.totpSecret&&syncData.totpSecret!==sess.totpSecret){sess.totpSecret=syncData.totpSecret;sess.totpPeriodSeconds=Number(syncData.totpPeriodSeconds||sess.totpPeriodSeconds||900);saveSess(sess,true);}const sel=$("gRoom");const prev=sel.value;const rooms=mergedRooms();sel.textContent="";rooms.forEach(r=>{const o=document.createElement("option");o.value=r.id;o.textContent=r.name+" ("+r.id+")"+(r.dev&&r.dev.online?" · Online":"");sel.appendChild(o);});if(prev&&rooms.some(r=>r.id===prev))sel.value=prev;renderRoomStatus();updateLocalTotp();renderChat(sup.messages||[],Boolean(sup.telegramConnected));}catch(e){if(sess&&!(e&&e.status===401)){isOffline=!(e&&e.status);if(isOffline)$("gOfflineBar").classList.remove("hide");renderRoomStatus();updateLocalTotp();}}}',
   'function enterPortal(s){sess=s;const nm=s.name||s.username||"Guru";$("gName").textContent=nm;$("gMeta").textContent="@"+(s.username||"guru")+" · SMK Bhakti Kencana Ciawi";const ini=nm.split(/\\s+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join("")||"GR";$("gAvatar").textContent=ini;$("gLogin").classList.add("hide");$("gApp").classList.remove("hide");updateLocalTotp();refreshTeacher();if(tickTmr)clearInterval(tickTmr);tickTmr=setInterval(updateLocalTotp,1000);if(pollTmr)clearInterval(pollTmr);pollTmr=setInterval(refreshTeacher,6000);}',
   'function stopQrScanner(){qrScanActive=false;if(qrRafId){cancelAnimationFrame(qrRafId);qrRafId=0;}if(qrStream){qrStream.getTracks().forEach(t=>{try{t.stop();}catch{}});qrStream=null;}const v=$("gQrVideo");if(v)v.srcObject=null;$("gQrModal").classList.add("hide");}',
-  'function ensureJsQr(){if(window.jsQR)return Promise.resolve(true);if(jsQrLoading)return jsQrLoading;jsQrLoading=new Promise(resolve=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js";s.async=true;s.onload=()=>resolve(Boolean(window.jsQR));s.onerror=()=>resolve(false);document.head.appendChild(s);});return jsQrLoading;}',
-  'async function submitScannedQr(rawText){const parsed=parseIfpQrPayload(rawText);if(!parsed){$("gQrHint").textContent="QR tidak dikenali. Pastikan memindai QR resmi di layar kunci Panel IFP SMK BKC.";return false;}stopQrScanner();const mins=selectedDurationMins();try{const res=await tApi("/api/devices/"+encodeURIComponent(parsed.deviceId)+"/qr-unlock",{method:"POST",body:JSON.stringify({timeSlot:parsed.timeSlot,signatureHex:parsed.signatureHex,durationMinutes:mins,teacherName:sess?sess.name:"Guru"})});if(navigator.vibrate)navigator.vibrate(80);const rName=(res&&res.roomName)||parsed.deviceId;gFlash("Berhasil! Layar "+rName+" terbuka via Scan QR"+(mins===0?" (Tanpa Batas sampai dikunci)":" ("+mins+" mnt)")+".");if($("gRoom").querySelector("option[value=\\""+parsed.deviceId+"\\"]"))$("gRoom").value=parsed.deviceId;refreshTeacher();return true;}catch(e){gFlash(String(e&&e.message||"").includes("invalid_or_expired_qr")?"QR sudah berganti / kedaluwarsa — coba scan ulang QR terbaru di layar IFP.":"Gagal membuka via QR ("+(e.message||"offline")+"). Gunakan tombol Buka Layar IFP atau Token Offline.");return true;}}',
-  'async function openQrScanner(){if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){gFlash("Kamera tidak didukung di browser ini. Pastikan membuka lewat HTTPS ("+location.origin+"/guru) atau gunakan tombol Buka Layar IFP di bawah.");return;}$("gQrModal").classList.remove("hide");$("gQrHint").textContent="Membuka kamera belakang...";try{qrStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false});const video=$("gQrVideo");video.srcObject=qrStream;await video.play();qrScanActive=true;let useNative=false;if("BarcodeDetector" in window){try{qrDetector=new BarcodeDetector({formats:["qr_code"]});useNative=true;}catch{}}let hasFallback=false;if(!useNative){$("gQrHint").textContent="Menyiapkan pemindai QR browser...";hasFallback=await ensureJsQr();}if(!useNative&&!hasFallback){$("gQrHint").textContent="Browser ini belum mendukung pemindai QR otomatis saat offline. Tutup jendela ini lalu pilih kelas dan tekan Buka Layar IFP.";return;}$("gQrHint").textContent="Arahkan kamera ke kotak QR di layar kunci Panel IFP kelas...";const canvas=$("gQrCanvas");const ctx=canvas.getContext("2d",{willReadFrequently:true});let busy=false;const loop=async()=>{if(!qrScanActive)return;if(!busy&&video.readyState>=2&&video.videoWidth>0){busy=true;try{let found="";if(useNative&&qrDetector){const codes=await qrDetector.detect(video);if(codes&&codes.length&&codes[0].rawValue)found=codes[0].rawValue;}else if(window.jsQR){canvas.width=video.videoWidth;canvas.height=video.videoHeight;ctx.drawImage(video,0,0,canvas.width,canvas.height);const img=ctx.getImageData(0,0,canvas.width,canvas.height);const res=window.jsQR(img.data,img.width,img.height,{inversionAttempts:"dontInvert"});if(res&&res.data)found=res.data;}if(found){const done=await submitScannedQr(found);if(done)return;}}catch{}busy=false;}qrRafId=requestAnimationFrame(loop);};qrRafId=requestAnimationFrame(loop);}catch(e){stopQrScanner();gFlash("Izin kamera ditolak atau sedang dipakai aplikasi lain. Izinkan kamera di browser, atau gunakan tombol Buka Layar IFP di bawah.");}}',
+  'function loadScriptUrl(src){return new Promise(resolve=>{const s=document.createElement("script");s.src=src;s.async=true;s.onload=()=>resolve(Boolean(window.jsQR));s.onerror=()=>resolve(false);document.head.appendChild(s);});}',
+  'function ensureJsQr(){if(window.jsQR)return Promise.resolve(true);if(jsQrLoading)return jsQrLoading;jsQrLoading=(async()=>{if(await loadScriptUrl("https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"))return true;return await loadScriptUrl("https://unpkg.com/jsqr@1.4.0/dist/jsQR.js");})().then(ok=>{if(!ok)jsQrLoading=null;return ok;});return jsQrLoading;}',
+  'async function submitScannedQr(rawText){const parsed=parseIfpQrPayload(rawText);if(!parsed){$("gQrHint").textContent="QR tidak dikenali. Pastikan memindai QR resmi di layar kunci Panel IFP SMK BKC.";return false;}stopQrScanner();const mins=selectedDurationMins();try{const res=await tApi("/api/devices/"+encodeURIComponent(parsed.deviceId)+"/qr-unlock",{method:"POST",body:JSON.stringify({timeSlot:parsed.timeSlot,signatureHex:parsed.signatureHex,durationMinutes:mins,teacherName:sess?sess.name:"Guru"})});if(navigator.vibrate)navigator.vibrate(80);const rName=(res&&res.roomName)||parsed.deviceId;gFlash("Berhasil! Layar "+rName+" terbuka via Scan QR"+(mins===0?" (Tanpa Batas sampai dikunci)":" ("+mins+" mnt)")+".");const targetId=(res&&res.deviceId)||parsed.deviceId;if($("gRoom").querySelector("option[value=\\""+targetId+"\\"]"))$("gRoom").value=targetId;refreshTeacher();return true;}catch(e){const em=String(e&&e.message||"");gFlash(em.includes("invalid_or_expired_qr")?"QR sudah berganti / kedaluwarsa — coba scan ulang QR terbaru di layar IFP.":(e&&e.status?"Gagal membuka via QR ("+em+"). Silakan coba lagi atau gunakan tombol Buka Layar IFP.":"Server tidak terjangkau — gunakan Token Dinamis 6 digit offline di bawah."));return true;}}',
+  'async function openQrScanner(){if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){gFlash("Kamera butuh koneksi HTTPS. Buka lewat https://ifp.adminbkc.web.id/guru atau gunakan tombol Buka Layar IFP di bawah.");return;}$("gQrModal").classList.remove("hide");$("gQrHint").textContent="Membuka kamera belakang...";try{qrStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false});const video=$("gQrVideo");video.setAttribute("playsinline","");video.muted=true;video.srcObject=qrStream;await video.play();qrScanActive=true;let useNative=false;if("BarcodeDetector" in window){try{const fmts=typeof BarcodeDetector.getSupportedFormats==="function"?await BarcodeDetector.getSupportedFormats():["qr_code"];if(!fmts||!fmts.length||fmts.includes("qr_code")){qrDetector=new BarcodeDetector({formats:["qr_code"]});useNative=true;}}catch{}}let hasFallback=false;if(!useNative){$("gQrHint").textContent="Menyiapkan pemindai QR browser...";hasFallback=await ensureJsQr();}if(!useNative&&!hasFallback){$("gQrHint").textContent="Pemindai QR browser belum tersedia saat offline. Tutup jendela ini lalu pilih kelas dan tekan Buka Layar IFP.";return;}$("gQrHint").textContent="Arahkan kamera ke kotak QR di layar kunci Panel IFP kelas...";const canvas=$("gQrCanvas");const ctx=canvas.getContext("2d",{willReadFrequently:true});let busy=false,nativeErrs=0;const loop=async()=>{if(!qrScanActive)return;if(!busy&&video.readyState>=2&&video.videoWidth>0){busy=true;try{let found="";if(useNative&&qrDetector){try{const codes=await qrDetector.detect(video);if(codes&&codes.length&&codes[0].rawValue)found=codes[0].rawValue;}catch{nativeErrs++;if(nativeErrs>=3){useNative=false;await ensureJsQr();}}}if(!found&&!useNative&&window.jsQR){const scale=Math.min(1,640/video.videoWidth);canvas.width=Math.max(160,Math.round(video.videoWidth*scale));canvas.height=Math.max(160,Math.round(video.videoHeight*scale));ctx.drawImage(video,0,0,canvas.width,canvas.height);const img=ctx.getImageData(0,0,canvas.width,canvas.height);const res=window.jsQR(img.data,img.width,img.height,{inversionAttempts:"attemptBoth"});if(res&&res.data)found=res.data;}if(found){const done=await submitScannedQr(found);if(done)return;}}catch{}busy=false;}qrRafId=requestAnimationFrame(loop);};qrRafId=requestAnimationFrame(loop);}catch(e){stopQrScanner();gFlash("Izin kamera ditolak atau sedang dipakai aplikasi lain. Izinkan kamera di browser, atau gunakan tombol Buka Layar IFP di bawah.");}}',
   'function logoutTeacher(msg){stopQrScanner();sess=null;saveSess(null,false);if(pollTmr){clearInterval(pollTmr);pollTmr=null;}if(tickTmr){clearInterval(tickTmr);tickTmr=null;}$("gApp").classList.add("hide");$("gLogin").classList.remove("hide");$("gPass").value="";if(msg)$("gLoginErr").textContent=msg;}',
   '$("gOpenQrBtn").onclick=openQrScanner;$("gCloseQrBtn").onclick=stopQrScanner;',
   '$("gRoom").onchange=renderRoomStatus;',
   '$("gRefreshBtn").onclick=()=>{refreshTeacher();gFlash("Status & daftar kelas diperbarui");};',
   '$("gLogoutBtn").onclick=()=>logoutTeacher("");',
   '$("gLoginBtn").onclick=async()=>{const username=$("gUser").value.trim().replace(/^@/,"");const password=$("gPass").value.trim();const rem=$("gRemember").checked;$("gLoginErr").textContent="";if(!username||!password){$("gLoginErr").textContent="Masukkan username dan token/password guru.";return;}try{const r=await fetch("/api/teachers/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});if(r.status===429){$("gLoginErr").textContent="Terlalu banyak percobaan login. Tunggu 1 menit.";return;}const data=await r.json();if(!data.authenticated||!data.sessionToken){$("gLoginErr").textContent="Username atau token/password guru tidak cocok.";return;}const s={token:data.sessionToken,name:data.teacherName||username,username:data.username||username,totpSecret:data.totpSecret||"",totpPeriodSeconds:Number(data.totpPeriodSeconds||900)};saveSess(s,rem);enterPortal(s);}catch(e){$("gLoginErr").textContent="Gagal terhubung ke server sekolah.";}};',
-  '$("gUnlockBtn").onclick=async()=>{const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);if(!item)return;const mins=selectedDurationMins();try{await tApi("/api/devices/"+encodeURIComponent(item.id)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:mins,roomName:item.name,teacherName:sess.name})});gFlash("Layar "+item.name+" berhasil dibuka"+(mins===0?" (Tanpa Batas sampai dikunci)":" ("+mins+" mnt)")+"!");refreshTeacher();}catch(e){gFlash("Server sedang offline — gunakan Token Dinamis 6 digit di bawah langsung di layar IFP.");}};',
-  '$("gLockBtn").onclick=async()=>{const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);if(!item)return;try{await tApi("/api/devices/"+encodeURIComponent(item.id)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_teacher_lock",roomName:item.name})});gFlash("Selesai mengajar: layar "+item.name+" dikunci kembali.");refreshTeacher();}catch(e){gFlash("Server sedang offline — kunci langsung dari tombol Kunci di layar IFP.");}};',
-  '$("gChatSend").onclick=async()=>{const text=$("gChatIn").value.trim();if(!text)return;const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);try{const r=await tApi("/api/support/messages",{method:"POST",body:JSON.stringify({text,roomName:item?item.name:""})});$("gChatIn").value="";renderChat(r.messages||[],Boolean(r.telegramDelivered));gFlash(r.telegramDelivered?"Pesan terkirim ke Telegram Admin IT":"Pesan tersimpan di Dashboard Admin");}catch(e){gFlash("Server sedang offline, pesan belum dapat dikirim.");}};',
+  '$("gUnlockBtn").onclick=async()=>{const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);if(!item){gFlash("Pilih kelas / ruangan terlebih dahulu.");return;}const btn=$("gUnlockBtn");btn.disabled=true;const mins=selectedDurationMins();try{const res=await tApi("/api/devices/"+encodeURIComponent(item.id)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:mins,roomName:item.name,teacherName:sess.name})});const rName=(res&&res.roomName)||item.name;gFlash("Layar "+rName+" berhasil dibuka"+(mins===0?" (Tanpa Batas sampai dikunci)":" ("+mins+" mnt)")+"!");refreshTeacher();}catch(e){gFlash(e&&e.status?("Gagal membuka layar ("+e.message+"). Silakan refresh halaman atau login ulang."):"Server sedang offline — gunakan Token Dinamis 6 digit di bawah langsung di layar IFP.");}finally{btn.disabled=false;}};',
+  '$("gLockBtn").onclick=async()=>{const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);if(!item){gFlash("Pilih kelas / ruangan terlebih dahulu.");return;}const btn=$("gLockBtn");btn.disabled=true;try{const res=await tApi("/api/devices/"+encodeURIComponent(item.id)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_teacher_lock",roomName:item.name})});const rName=(res&&res.roomName)||item.name;gFlash("Selesai mengajar: layar "+rName+" dikunci kembali.");refreshTeacher();}catch(e){gFlash(e&&e.status?("Gagal mengunci layar ("+e.message+"). Silakan refresh halaman atau login ulang."):"Server sedang offline — kunci langsung dari tombol Kunci di layar IFP.");}finally{btn.disabled=false;}};',
+  '$("gChatSend").onclick=async()=>{const text=$("gChatIn").value.trim();if(!text)return;const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);try{const r=await tApi("/api/support/messages",{method:"POST",body:JSON.stringify({text,roomName:item?item.name:""})});$("gChatIn").value="";renderChat(r.messages||[],Boolean(r.telegramDelivered));gFlash(r.telegramDelivered?"Pesan terkirim ke Telegram Admin IT":"Pesan tersimpan di Dashboard Admin");}catch(e){gFlash(e&&e.status?("Gagal mengirim pesan ("+e.message+")."):"Server sedang offline, pesan belum dapat dikirim.");}};',
   'if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js").catch(()=>{});}',
   'let deferredPwa=null;window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredPwa=e;});',
   'async function triggerPwaInstall(){if(deferredPwa){deferredPwa.prompt();await deferredPwa.userChoice;deferredPwa=null;return;}const t=$("pwaTip");t.textContent="Cara pasang ikon Portal Guru di HP (tanpa install APK & tanpa blokir Play Protect): di Chrome Android klik titik tiga (⋮) pojok kanan atas → pilih Tambahkan ke layar utama / Instal aplikasi. Di iPhone Safari tekan Bagikan → Tambah ke Layar Utama.";t.classList.remove("hide");}',
@@ -1891,7 +1919,7 @@ const httpServer = http.createServer((req, res) => {
       'Cloudflare-CDN-Cache-Control': 'no-store',
       'Pragma': 'no-cache',
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+      'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'"
     });
     return res.end(TEACHER_HTML);
   }
@@ -2164,15 +2192,19 @@ const httpServer = http.createServer((req, res) => {
     });
   }
 
-  const authHdr = req.headers['authorization'] || '';
+  const authHdr = String(req.headers['authorization'] || '').trim();
   const reqCookies = parseCookies(req);
-  const isBearerAdmin = !API_TOKEN || safeEqualStr('Bearer ' + API_TOKEN, authHdr) || verifyAdminSessionRaw(authHdr);
-  const isCookieAdmin = !isBearerAdmin && verifyAdminSessionRaw(reqCookies.ifp_bkc_admin || '');
+  const isTeacherTokenAttempt = /^Bearer\s+bkc_t\./i.test(authHdr);
+  const sessionTeacher = isTeacherTokenAttempt ? verifyTeacherSession(authHdr) : null;
+  if (isTeacherTokenAttempt && !sessionTeacher) {
+    return send(res, 401, { error: 'teacher_session_expired' });
+  }
+  const isBearerAdmin = !sessionTeacher && (!API_TOKEN || safeEqualStr('Bearer ' + API_TOKEN, authHdr) || verifyAdminSessionRaw(authHdr));
+  const isCookieAdmin = !sessionTeacher && !isBearerAdmin && verifyAdminSessionRaw(reqCookies.ifp_bkc_admin || '');
   if (isCookieAdmin && !isValidCookieMutationCsrf()) {
     return send(res, 403, { error: 'csrf_check_failed' });
   }
   const isAdminAuth = isBearerAdmin || isCookieAdmin;
-  const sessionTeacher = !isAdminAuth ? verifyTeacherSession(authHdr) : null;
   if (!isAdminAuth && !sessionTeacher) {
     return send(res, 401, { error: 'unauthorized' });
   }
@@ -2832,7 +2864,10 @@ const httpServer = http.createServer((req, res) => {
       return send(res, 200, { ok: true, target: dev.deviceId, otaTriggerId: dev.otaTriggerId, versionCode: apk.versionCode || 0, versionName: apk.versionName || '' });
     }
     if (parts[0] === 'api' && parts[1] === 'devices' && parts[2]) {
-      const dev = getDevice(parts[2], body.roomName || url.searchParams.get('roomName') || '');
+      const isActionRoute = req.method === 'POST' && (parts[3] === 'unlock' || parts[3] === 'lock' || parts[3] === 'qr-unlock');
+      const dev = isActionRoute
+        ? resolveDeviceForAction(parts[2], body.roomName || url.searchParams.get('roomName') || '')
+        : getDevice(parts[2], body.roomName || url.searchParams.get('roomName') || '');
       if (req.method === 'GET' && parts[3] === 'status') {
         const qVerCode = Number(url.searchParams.get('appVersionCode') || 0);
         const qVerName = String(url.searchParams.get('appVersionName') || '').trim();
@@ -2875,7 +2910,11 @@ const httpServer = http.createServer((req, res) => {
         return send(res, 200, { unlocked: false, reason: 'invalid_token', expiresAtMillis: 0 });
       }
       if (req.method === 'POST' && parts[3] === 'qr-unlock') {
-        if (!verifyQrSignature(dev.deviceId, body.timeSlot, body.signatureHex)) {
+        let rawQrId = String(parts[2] || '');
+        try { rawQrId = decodeURIComponent(rawQrId); } catch {}
+        const qrOk = verifyQrSignature(rawQrId, body.timeSlot, body.signatureHex) ||
+          (dev.deviceId !== rawQrId.toUpperCase() && verifyQrSignature(dev.deviceId, body.timeSlot, body.signatureHex));
+        if (!qrOk) {
           return send(res, 403, { error: 'invalid_or_expired_qr' });
         }
         const rawMins = (body.durationMinutes === undefined || body.durationMinutes === null) ? 0 : Number(body.durationMinutes);
@@ -2973,7 +3012,8 @@ if [ -n "${APK_ARG_URL}" ]; then
   echo "[INFO] Mengunduh APK terbaru dari ${APK_ARG_URL} ..."
   if curl -fSL "${APK_ARG_URL}" -o "${APK_DEST}.tmp" 2>/dev/null; then
     if [ "$(head -c 2 "${APK_DEST}.tmp" | tr -dc 'PK')" = "PK" ]; then
-      mv "${APK_DEST}.tmp" "${APK_DEST}"
+      mv -f "${APK_DEST}.tmp" "${APK_DEST}" 2>/dev/null || sudo mv -f "${APK_DEST}.tmp" "${APK_DEST}"
+      chmod 644 "${APK_DEST}" 2>/dev/null || true
       echo "[OK] File APK tersimpan di ${APK_DEST} (tombol Unduh APK di web langsung aktif!)."
     else
       rm -f "${APK_DEST}.tmp"
