@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -34,6 +35,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppRole
 import com.example.kiosk.KioskController
+import com.example.security.RfidKeyboardBuffer
 import com.example.ui.IfpGuardViewModel
 import com.example.ui.components.AdminPinDialog
 import com.example.ui.components.AppUpdateAvailableDialog
@@ -46,6 +48,9 @@ import com.example.ui.theme.IfpGuardTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: IfpGuardViewModel by viewModels()
+    private val rfidBuffer = RfidKeyboardBuffer { scannedUid ->
+        viewModel.onRfidCardTapped(scannedUid)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,7 +104,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        rfidBuffer.clear()
         viewModel.refreshDeviceOwnerStatus()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (viewModel.isRfidLockScreenActive() && rfidBuffer.onKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

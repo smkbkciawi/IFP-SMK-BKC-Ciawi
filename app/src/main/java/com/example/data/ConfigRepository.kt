@@ -699,6 +699,20 @@ class ConfigRepository(private val context: Context) {
         }
     }
 
+    suspend fun verifyOfflineTeacherRfid(candidateUid: String, nowMillis: Long = System.currentTimeMillis()): TeacherEntry? {
+        val norm = TeacherTokenHasher.normalizeRfidUid(candidateUid)
+        if (norm.isEmpty()) return null
+        val teachers = getCurrentConfig().teachers
+        return teachers.firstOrNull { teacher ->
+            val notExpired = teacher.expiresAtMillis == 0L || teacher.expiresAtMillis > nowMillis
+            teacher.active && notExpired && teacher.rfidUidHash.isNotBlank() && TeacherTokenHasher.verifyRfidUid(
+                candidateUid = norm,
+                saltHex = teacher.tokenSalt,
+                expectedHashHex = teacher.rfidUidHash
+            )
+        }
+    }
+
     suspend fun verifyOfflineTeacherLogin(
         usernameOrName: String,
         passwordOrToken: String,

@@ -729,10 +729,10 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                             val validExpiry = remote.expiresAtMillis
                             if (validExpiry == 0L || validExpiry > System.currentTimeMillis()) {
                                 lastObservedRemoteUnlockAt = remote.updatedAtMillis
-                                val unlockSource = if (remote.source == "qr_scan" || remote.source == "telegram_qr") {
-                                    UnlockSource.QR_SCAN
-                                } else {
-                                    UnlockSource.ONLINE_CASAOS
+                                val unlockSource = when (remote.source) {
+                                    "qr_scan", "telegram_qr" -> UnlockSource.QR_SCAN
+                                    "rfid_card" -> UnlockSource.RFID_CARD
+                                    else -> UnlockSource.ONLINE_CASAOS
                                 }
                                 val teacherLabel = remote.activeTeacherName.orEmpty()
                                 repository.unlockScreen(
@@ -1678,6 +1678,119 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
     fun onClearPressed() {
         if (_uiState.value.isVerifyingToken) return
         _uiState.update { it.copy(enteredToken = "", tokenError = null) }
+    }
+
+    fun isRfidLockScreenActive(): Boolean {
+        val s = _uiState.value
+        return s.isLoaded &&
+            s.config.isSetupComplete &&
+            s.config.isLocked &&
+            !s.showAdminSettings &&
+            !s.showAdminPinDialog
+    }
+
+    fun onRfidCardTapped(rawUid: String) {
+        val current = _uiState.value
+        if (!isRfidLockScreenActive() || current.isVerifyingToken || current.cooldownRemainingSeconds > 0) return
+        val normalizedUid = TeacherTokenHasher.normalizeRfidUid(rawUid)
+        if (normalizedUid.isEmpty()) return
+
+        viewModelScope.launch {
+            val cfg = _uiState.value.config
+            _uiState.update { it.copy(isVerifyingToken = true, tokenError = null, enteredToken = "") }
+
+            // 1. Try CasaOS Online RFID verification first (instant Telegram log & live dashboard sync)
+            if (cfg.casaOsUrl.isNotBlank()) {
+                when (
+                    val res = callAdminApiWithLanFallback(cfg) { url ->
+                        apiClient.verifyRfid(
+                            baseUrl = url,
+                            apiToken = cfg.casaOsApiToken,
+                            deviceId = cfg.deviceId,
+                            roomName = cfg.roomName,
+                            rfidUid = normalizedUid,
+                            durationMinutes = cfg.defaultSessionMinutes
+                        )
+                    }
+                ) {
+                    is ApiResult.Success -> {
+                        _uiState.update { it.copy(connectionState = ConnectionState.ONLINE) }
+                        if (res.data.unlocked) {
+                            val teacherName = res.data.teacherName.orEmpty()
+                            repository.unlockScreen(
+                                durationMinutes = cfg.defaultSessionMinutes,
+                                source = UnlockSource.RFID_CARD,
+                                teacherName = teacherName,
+                                customExpiresAtMillis = if (res.data.expiresAtMillis > 0L) res.data.expiresAtMillis else null
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    enteredToken = "",
+                                    isVerifyingToken = false,
+                                    tokenError = null,
+                                    statusBanner = if (teacherName.isNotBlank()) {
+                                        "Kartu RFID diterima · Selamat mengajar, $teacherName"
+                                    } else {
+                                        "Layar terbuka via Kartu RFID"
+                                    }
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                    is ApiResult.HttpError, is ApiResult.NetworkError -> {
+                        _uiState.update { it.copy(connectionState = ConnectionState.OFFLINE) }
+                    }
+                }
+            }
+
+            // 2. Offline Teacher RFID Cache verification (works 100% offline even without school Wi-Fi!)
+            val matchedTeacher = repository.verifyOfflineTeacherRfid(normalizedUid)
+            if (matchedTeacher != null) {
+                repository.unlockScreen(
+                    durationMinutes = cfg.defaultSessionMinutes,
+                    source = UnlockSource.RFID_CARD,
+                    teacherName = matchedTeacher.name
+                )
+                reportOrQueueAlert(
+                    type = "SCREEN_UNLOCKED",
+                    actorName = matchedTeacher.name,
+                    detail = "Dibuka menggunakan Kartu RFID (${matchedTeacher.name}) saat mode lokal/offline."
+                )
+                _uiState.update {
+                    it.copy(
+                        enteredToken = "",
+                        isVerifyingToken = false,
+                        tokenError = null,
+                        statusBanner = "Kartu RFID diterima · Selamat mengajar, ${matchedTeacher.name}"
+                    )
+                }
+                return@launch
+            }
+
+            // 3. Unregistered RFID card -> notify clearly without crashing
+            val triggeredCooldown = repository.recordFailedAttempt()
+            val afterCfg = repository.getCurrentConfig()
+            val attemptsCount = afterCfg.failedAttempts
+            if (triggeredCooldown) {
+                reportOrQueueAlert(
+                    type = "WRONG_TOKEN_LIMIT",
+                    actorName = "Kartu RFID Tidak Terdaftar",
+                    detail = "🚨 5x tap kartu RFID tidak terdaftar di ${cfg.roomName}. Layar dibekukan 30 detik."
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    enteredToken = "",
+                    isVerifyingToken = false,
+                    tokenError = if (triggeredCooldown) {
+                        "Terlalu banyak tap tidak dikenal. Tunggu 30 detik."
+                    } else {
+                        "Kartu RFID belum terdaftar di Web Admin ($attemptsCount/5)"
+                    }
+                )
+            }
+        }
     }
 
     private fun verifyAndUnlockToken(candidateCode: String) {

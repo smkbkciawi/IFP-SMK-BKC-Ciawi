@@ -16,6 +16,7 @@ enum class UnlockSource {
     OFFLINE_TOTP,
     TEACHER_TOKEN_OFFLINE,
     QR_SCAN,
+    RFID_CARD,
     ADMIN
 }
 
@@ -40,6 +41,7 @@ data class TeacherEntry(
     val telegramUserId: String = "",
     val tokenSalt: String = "",
     val tokenHash: String = "",
+    val rfidUidHash: String = "",
     val active: Boolean = true,
     val expiresAtMillis: Long = 0L
 )
@@ -200,6 +202,13 @@ data class TeachersListResponse(
 @JsonClass(generateAdapter = true)
 data class VerifyTokenRequest(
     val token: String,
+    val durationMinutes: Int,
+    val roomName: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class VerifyRfidRequest(
+    val rfidUid: String,
     val durationMinutes: Int,
     val roomName: String? = null
 )

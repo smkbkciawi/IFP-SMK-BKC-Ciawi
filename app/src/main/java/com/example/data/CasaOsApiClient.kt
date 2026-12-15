@@ -189,6 +189,29 @@ class CasaOsApiClient {
         )
     }
 
+    suspend fun verifyRfid(
+        baseUrl: String,
+        apiToken: String,
+        deviceId: String,
+        roomName: String?,
+        rfidUid: String,
+        durationMinutes: Int
+    ): ApiResult<VerifyTokenResponse> {
+        val safeId = sanitizePathSegment(deviceId)
+        return post(
+            baseUrl = baseUrl,
+            path = "/api/devices/$safeId/rfid-unlock",
+            apiToken = apiToken,
+            bodyObj = VerifyRfidRequest(
+                rfidUid = rfidUid,
+                durationMinutes = durationMinutes,
+                roomName = roomName
+            ),
+            bodyClass = VerifyRfidRequest::class.java,
+            responseClass = VerifyTokenResponse::class.java
+        )
+    }
+
     suspend fun qrUnlock(
         baseUrl: String,
         apiToken: String,

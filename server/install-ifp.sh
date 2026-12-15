@@ -159,14 +159,24 @@ let state = {
     otaWindowHoursWib: '15-22'
   }
 };
-const SERVER_VERSION = '3.1-gurufix';
+const SERVER_VERSION = '3.2-rfid';
 const DATA_BAK_FILE = DATA_FILE + '.bak';
 const TOKEN_VAULT_KEY = crypto.createHash('sha256').update((API_TOKEN || 'bkc') + ':' + (SECRET || 'ifp') + ':tok-vault-v1').digest();
 let saveSeq = 0;
 let lastHeartbeatSaveMs = 0;
-function encryptTeacherToken(rawToken) {
-  const clean = String(rawToken || '').replace(/\D/g, '');
-  if (clean.length !== 6) return '';
+function normalizeRfidUid(raw) {
+  const cleaned = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (cleaned.length < 4 || cleaned.length > 32) return '';
+  const stripped = cleaned.replace(/^0+/, '');
+  return stripped.length > 0 ? stripped : '0';
+}
+function cleanRfidDisplay(raw) {
+  const cleaned = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return (cleaned.length >= 4 && cleaned.length <= 32) ? cleaned : '';
+}
+function encryptVaultText(plain) {
+  const clean = String(plain || '').trim();
+  if (!clean) return '';
   try {
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', TOKEN_VAULT_KEY, iv);
@@ -177,7 +187,7 @@ function encryptTeacherToken(rawToken) {
     return '';
   }
 }
-function decryptTeacherToken(enc) {
+function decryptVaultText(enc) {
   const raw = String(enc || '').trim();
   if (!raw.startsWith('v1:')) return '';
   const parts = raw.split(':');
@@ -188,11 +198,26 @@ function decryptTeacherToken(enc) {
     const ct = Buffer.from(parts[3], 'hex');
     const decipher = crypto.createDecipheriv('aes-256-gcm', TOKEN_VAULT_KEY, iv);
     decipher.setAuthTag(tag);
-    const out = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
-    return /^\d{6}$/.test(out) ? out : '';
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
   } catch {
     return '';
   }
+}
+function encryptTeacherToken(rawToken) {
+  const clean = String(rawToken || '').replace(/\D/g, '');
+  return clean.length === 6 ? encryptVaultText(clean) : '';
+}
+function decryptTeacherToken(enc) {
+  const out = decryptVaultText(enc);
+  return /^\d{6}$/.test(out) ? out : '';
+}
+function encryptRfidUid(rawUid) {
+  const disp = cleanRfidDisplay(rawUid);
+  return disp ? encryptVaultText(disp) : '';
+}
+function decryptRfidUid(enc) {
+  const out = decryptVaultText(enc);
+  return cleanRfidDisplay(out);
 }
 function sanitizeTeacherRecord(t) {
   if (!t || typeof t !== 'object') return null;
@@ -207,11 +232,15 @@ function sanitizeTeacherRecord(t) {
     telegramUserId: String(t.telegramUserId || '').replace(/\D/g, ''),
     tokenSalt: String(t.tokenSalt || ''),
     tokenHash: String(t.tokenHash || ''),
+    rfidUidHash: String(t.rfidUidHash || '').trim().toLowerCase(),
     active: t.active !== false,
     expiresAtMillis: Number.isFinite(Number(t.expiresAtMillis)) ? Math.max(0, Math.floor(Number(t.expiresAtMillis))) : 0
   };
   if (typeof t.tokenEnc === 'string' && t.tokenEnc.startsWith('v1:')) {
     rec.tokenEnc = t.tokenEnc;
+  }
+  if (typeof t.rfidUidEnc === 'string' && t.rfidUidEnc.startsWith('v1:')) {
+    rec.rfidUidEnc = t.rfidUidEnc;
   }
   return rec;
 }
@@ -219,14 +248,18 @@ function toPublicTeacher(t) {
   const s = sanitizeTeacherRecord(t);
   if (!s) return null;
   delete s.tokenEnc;
+  delete s.rfidUidEnc;
   return s;
 }
 function toAdminTeacher(t) {
   const s = sanitizeTeacherRecord(t);
   if (!s) return null;
   const savedToken = decryptTeacherToken(s.tokenEnc);
+  const savedRfid = decryptRfidUid(s.rfidUidEnc);
   delete s.tokenEnc;
+  delete s.rfidUidEnc;
   s.savedToken = savedToken;
+  s.savedRfid = savedRfid;
   return s;
 }
 function sanitizeClassRecord(c) {
@@ -412,6 +445,12 @@ function hashTeacherToken(saltHex, rawToken) {
   return crypto.createHash('sha256').update(saltHex + ':' + rawToken).digest('hex');
 }
 
+function hashRfidUid(saltHex, rawUid) {
+  const norm = normalizeRfidUid(rawUid);
+  if (!norm || !saltHex) return '';
+  return crypto.createHash('sha256').update('rfid:' + saltHex + ':' + norm).digest('hex');
+}
+
 function verifyTeacherRoster(code) {
   const clean = String(code || '').replace(/\D/g, '');
   if (clean.length !== 6) return null;
@@ -420,6 +459,28 @@ function verifyTeacherRoster(code) {
     if (!t.active) continue;
     if (t.expiresAtMillis && t.expiresAtMillis > 0 && t.expiresAtMillis <= now) continue;
     if (safeEqualStr(hashTeacherToken(t.tokenSalt, clean), t.tokenHash)) return t;
+  }
+  return null;
+}
+
+function verifyTeacherRfid(rawUid) {
+  const norm = normalizeRfidUid(rawUid);
+  if (!norm) return null;
+  const now = Date.now();
+  for (const t of state.teachers) {
+    if (!t.active || !t.rfidUidHash || !t.tokenSalt) continue;
+    if (t.expiresAtMillis && t.expiresAtMillis > 0 && t.expiresAtMillis <= now) continue;
+    if (safeEqualStr(hashRfidUid(t.tokenSalt, norm), t.rfidUidHash)) return t;
+  }
+  return null;
+}
+
+function findRfidConflict(rawUid, excludeTeacherId) {
+  const norm = normalizeRfidUid(rawUid);
+  if (!norm) return null;
+  for (const t of state.teachers) {
+    if (!t || t.id === excludeTeacherId || !t.rfidUidHash || !t.tokenSalt) continue;
+    if (safeEqualStr(hashRfidUid(t.tokenSalt, norm), t.rfidUidHash)) return t;
   }
   return null;
 }
@@ -1461,7 +1522,7 @@ const ADMIN_HTML = [
   '<p id="loginErr" style="color:var(--red);font-size:13px;font-weight:700;margin:10px 0 0;text-align:center"></p></div></div>',
   '<div id="appBox" class="wrap hide">',
   '<aside class="side"><div class="brand"><img src="/icon.svg" alt="SMK BKC" width="38" height="38" style="border-radius:10px;display:block;flex-shrink:0"><div><div class="brand-title">IFP SMK BKC</div><div class="brand-sub">Ciawi · AdminLTE</div></div></div>',
-  '<div class="side-status"><div class="side-status-k">SERVER CASAOS</div><div class="side-status-v"><span class="dot"></span><span id="sideSyncTxt">v3.0-apkmenu · Aktif</span></div></div>',
+  '<div class="side-status"><div class="side-status-k">SERVER CASAOS</div><div class="side-status-v"><span class="dot"></span><span id="sideSyncTxt">v' + SERVER_VERSION + ' · Aktif</span></div></div>',
   '<div class="nav">',
   '<button data-tab="dash" class="active"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>Dashboard</button>',
   '<button data-tab="classes"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 4h5v8l-2.5-1.5L6 12V4z"/></svg>Data Kelas</button>',
@@ -1503,9 +1564,9 @@ const ADMIN_HTML = [
   '</section>',
   '<section id="tab-teachers" class="hide">',
   '<div class="card"><div class="card-accent"></div><div class="card-h"><span>Daftar Guru & Token (Sinkron APK & Portal Guru)</span><div class="item-acts"><button class="btn btn-ok btn-sm" id="goPairFromTeachersBtn">Hubungkan APK (QR)</button><a class="btn btn-info btn-sm" href="/guru" target="_blank">Buka Portal Guru</a><button class="btn btn-out btn-sm" id="copyGuruLinkBtn">Salin Link Guru</button></div></div><div class="card-b">',
-  '<div class="msg msg-blue">Akun guru di sini langsung bisa dipakai di <b>Portal Guru (/guru)</b> (bisa offline di HP tanpa blokir Play Protect) maupun di <b>APK Panel IFP</b>.</div>',
-  '<div class="imp-box"><input id="tImportFile" type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"><button class="btn btn-info" id="importTBtn">Import Excel Guru (.xlsx / .csv)</button><a class="btn btn-sec btn-sm" href="/api/teachers/template.csv">Template (.csv)</a></div>',
-  '<div class="row"><input id="tName" placeholder="Nama Guru"><input id="tUser" placeholder="Username (opsional, otomatis)"><input id="tTok" placeholder="Token 6 digit (kosong=acak)" maxlength="6"><input id="tTg" placeholder="ID Telegram (opsional)"><select id="tDur"><option value="0">Guru Tetap</option><option value="30">Darurat 30 mnt</option><option value="60">Darurat 1 jam</option><option value="120">Darurat 2 jam</option><option value="240">Darurat 4 jam</option><option value="1440">Darurat 1 hari</option><option value="10080">Darurat 7 hari</option></select><button class="btn btn-ok" id="addTBtn">Simpan / Buat Token</button></div>',
+  '<div class="msg msg-blue">Akun guru di sini langsung bisa dipakai untuk <b>Tap Kartu RFID 125 kHz</b> di panel IFP (jalan online & offline), <b>Portal Guru (/guru)</b>, maupun <b>Keypad 6 Digit</b>. Import Excel/CSV dari mesin absensi otomatis mengenali kolom <b>UID RFID / No Kartu</b> tanpa mengubah token guru yang sudah ada.</div>',
+  '<div class="imp-box"><input id="tImportFile" type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"><button class="btn btn-info" id="importTBtn">Import Excel Guru & RFID (.xlsx / .csv)</button><a class="btn btn-sec btn-sm" href="/api/teachers/template.csv">Template (.csv)</a></div>',
+  '<div class="row"><input id="tName" placeholder="Nama Guru"><input id="tUser" placeholder="Username (opsional, otomatis)"><input id="tTok" placeholder="Token 6 digit (kosong=acak)" maxlength="6"><input id="tRfid" placeholder="UID Kartu RFID 125 kHz (opsional · bisa tap USB Reader)"><input id="tTg" placeholder="ID Telegram (opsional)"><select id="tDur"><option value="0">Guru Tetap</option><option value="30">Darurat 30 mnt</option><option value="60">Darurat 1 jam</option><option value="120">Darurat 2 jam</option><option value="240">Darurat 4 jam</option><option value="1440">Darurat 1 hari</option><option value="10080">Darurat 7 hari</option></select><button class="btn btn-ok" id="addTBtn">Simpan / Buat Token</button></div>',
   '<div id="credWrap" class="msg hide"><div id="credBox" style="white-space:pre-line;margin-bottom:8px"></div><div class="row" style="margin:0"><button class="btn btn-info btn-sm" id="copyCredsBtn">Salin Daftar Akun (WhatsApp)</button><button class="btn btn-ok btn-sm" id="printCredsBtn">Cetak Kartu Akses PDF (ID Card)</button></div></div></div></div>',
   '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h"><span id="tCountHdr">Guru Terdaftar (0)</span><div class="item-acts"><button class="btn btn-out btn-sm" id="toggleAllTokBtn">Tampilkan Semua Token</button><button class="btn btn-info btn-sm" id="copyAllTeachersBtn">Salin Semua (WA)</button><button class="btn btn-sec btn-sm" id="exportTeachersCsvBtn">Unduh CSV</button><button class="btn btn-ok btn-sm" id="printAllCardsBtn">Cetak Semua Kartu PDF</button></div></div><div class="card-b" id="tRows"></div></div>',
   '</section>',
@@ -1553,8 +1614,14 @@ const ADMIN_HTML = [
   '<div class="muted" style="font-weight:700;margin:8px 0 4px">Pratinjau Kartu ID Menyamping (85.6 mm × 54 mm):</div>',
   '<div id="cardPreviewGrid" class="card-grid"></div></div>',
   '<div class="modal-f"><span class="muted">Tip: Aktifkan opsi <b>Grafis Latar Belakang (Background graphics)</b> saat Simpan ke PDF agar warna kartu tercetak penuh.</span><div class="item-acts"><button class="btn btn-sec" id="cancelCardModalBtn">Batal</button><button class="btn btn-ok" id="doPrintCardsBtn">Cetak / Simpan PDF</button></div></div></div></div>',
+  '<div id="rfidModal" class="modal-bg hide"><div class="modal-box" style="max-width:480px">',
+  '<div class="modal-h"><div><strong style="font-size:16px">Atur Kartu RFID 125 kHz Guru</strong><div id="rfidModalSub" class="muted">Tempelkan kartu RFID ke USB Reader atau ketik nomor UID kartu.</div></div><button class="btn btn-sec btn-sm" id="closeRfidModalBtn">Tutup</button></div>',
+  '<div class="modal-b"><div class="msg msg-blue" style="margin-bottom:10px"><b>Cara Cepat:</b> Colok USB RFID Reader 125 kHz ke laptop, pastikan kursor aktif di kotak di bawah, lalu <b>tempelkan kartu guru</b> — langsung tersimpan otomatis!</div>',
+  '<input id="rfidModalIn" placeholder="Tempel kartu RFID sekarang atau ketik UID..." autocomplete="off" style="font-family:ui-monospace,monospace;font-size:16px;font-weight:700;letter-spacing:1px">',
+  '<div id="rfidModalErr" style="color:var(--red);font-size:12px;font-weight:700;margin-top:8px"></div></div>',
+  '<div class="modal-f"><button class="btn btn-out-red btn-sm" id="clearRfidModalBtn">Hapus Kartu</button><div class="item-acts"><button class="btn btn-sec btn-sm" id="cancelRfidModalBtn">Batal</button><button class="btn btn-ok btn-sm" id="saveRfidModalBtn">Simpan RFID</button></div></div></div></div>',
   '<div id="printSheet"></div><script>',
-  'let apiToken="",isAdminLoggedIn=false,lastCredText="",lastCredList=[],allTeachersCache=[],knownTokens={},showAllSavedTokens=false,revealedTokIds={},cardDrafts=[],dashEmText="",dashTotpRaw="",dashTotpRem=0,showDashTotp=false,emDurMin=120,pairCodeRaw="",pairExpMs=0,autoTmr=null,totpTick=null;const $=id=>document.getElementById(id);',
+  'let apiToken="",isAdminLoggedIn=false,lastCredText="",lastCredList=[],allTeachersCache=[],knownTokens={},showAllSavedTokens=false,revealedTokIds={},cardDrafts=[],rfidTargetTeacher=null,dashEmText="",dashTotpRaw="",dashTotpRem=0,showDashTotp=false,emDurMin=120,pairCodeRaw="",pairExpMs=0,autoTmr=null,totpTick=null;const $=id=>document.getElementById(id);',
   '$("toggleTokBtn").onclick=()=>{const i=$("tokIn");const show=i.type==="password";i.type=show?"text":"password";$("toggleTokBtn").textContent=show?"Tutup":"Lihat";};',
   '$("toggleSetTgBtn").onclick=()=>{const i=$("setTgTok");const show=i.type==="password";i.type=show?"text":"password";$("toggleSetTgBtn").textContent=show?"Tutup":"Lihat";};',
   'function flash(m){const e=$("flash");e.textContent=m;e.classList.remove("hide");setTimeout(()=>e.classList.add("hide"),7000);}',
@@ -1583,7 +1650,9 @@ const ADMIN_HTML = [
   'let serverApkVerCode=0;',
   'function fmtVerTag(vn,vc){const c=Number(vc||0);if(!c)return "";const n=String(vn||("1."+c)).trim().replace(/^v/i,"");return "v"+n+" · BKC-"+c;}',
   'function renderPanelList(box,devs,withDelete){box.textContent="";if(!devs.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada panel IFP yang melapor. Buat Kode Pairing 6 Digit di Dashboard lalu masukkan di APK Panel IFP agar otomatis tampil di sini.";box.appendChild(p);return;}devs.forEach(x=>{const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const t=document.createElement("div");t.className="item-title";t.textContent=x.roomName||x.deviceId;const s=document.createElement("div");s.className="item-sub";const vTag=fmtVerTag(x.appVersionName,x.appVersionCode);const vLabel=vTag?(" · "+vTag):"";s.textContent=x.deviceId+(x.activeTeacherName?(" · "+x.activeTeacherName):"")+vLabel;left.appendChild(t);left.appendChild(s);const acts=document.createElement("div");acts.className="item-acts";acts.appendChild(mkBadge(x.locked?"Terkunci":("Terbuka"+(x.activeTeacherName?(" · "+x.activeTeacherName):"")),x.locked?"b-neu":"b-gold"));acts.appendChild(mkBadge(x.online?"Online":"Offline",x.online?"b-blue":"b-red"));if(x.isDeviceOwner)acts.appendChild(mkBadge("Kiosk","b-blue"));const needsOta=serverApkVerCode>0&&Number(x.appVersionCode||0)<serverApkVerCode;if(needsOta){acts.appendChild(mkBtn("Update APK","btn-ok btn-sm",async()=>{await api("/api/ota/trigger",{method:"POST",body:JSON.stringify({deviceId:x.deviceId})});flash("Perintah update OTA dikirim ke "+(x.roomName||x.deviceId)+" (otomatis jalan saat terkunci).");loadAll(false);}));}acts.appendChild(mkBtn("Buka","btn-info btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:0,teacherName:"Admin Web"})});flash("Panel "+(x.roomName||x.deviceId)+" dibuka (tanpa batas sampai dikunci)");loadAll();}));acts.appendChild(mkBtn("Kunci","btn-err btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_admin"})});flash("Panel "+(x.roomName||x.deviceId)+" dikunci");loadAll();}));if(withDelete){acts.appendChild(mkBtn("Hapus","btn-sec btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId),{method:"DELETE"});flash("Data panel dihapus");loadAll();}));}row.appendChild(left);row.appendChild(acts);box.appendChild(row);});}',
-  'function renderTeachersList(ts){const trw=$("tRows");trw.textContent="";if(!ts.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada data guru. Tambahkan guru manual atau impor Excel (.xlsx/.csv).";trw.appendChild(p);return;}ts.forEach(x=>{const u=String(x.username||"").toLowerCase();const tok=String(x.savedToken||knownTokens[x.id]||knownTokens[u]||"");if(tok){knownTokens[x.id]=tok;if(u)knownTokens[u]=tok;}const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const nm=document.createElement("div");nm.className="item-title";nm.textContent=x.name;const sub=document.createElement("div");sub.className="item-sub";const showTok=Boolean(tok&&(showAllSavedTokens||revealedTokIds[x.id]));sub.textContent="@"+(x.username||"-")+(x.telegramUserId?(" · TG: "+x.telegramUserId):"")+(tok?(" · Token: "+(showTok?tok:"••••••")):" · Token lama (tetap bisa login · klik Reset agar tampil permanen)");left.appendChild(nm);left.appendChild(sub);const acts=document.createElement("div");acts.className="item-acts";const exp=x.expiresAtMillis>0;const isExp=exp&&x.expiresAtMillis<=Date.now();const stTxt=!x.active?"Nonaktif":(exp?(isExp?"Kedaluwarsa":"Berjangka s.d. "+new Date(x.expiresAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"Guru Tetap");acts.appendChild(mkBadge(stTxt,!x.active||isExp?"b-red":(exp?"b-gold":"b-blue")));if(tok){acts.appendChild(mkBtn(showTok?"Tutup":"Lihat","btn-out btn-sm",()=>{revealedTokIds[x.id]=!revealedTokIds[x.id];renderTeachersList(allTeachersCache);}));acts.appendChild(mkBtn("Salin","btn-sec btn-sm",async()=>{const txt="Portal Guru IFP SMK BKC ("+location.origin+"/guru)\\nNama: "+x.name+"\\nUsername: "+(x.username||"-")+"\\nToken: "+tok;try{await navigator.clipboard.writeText(txt);flash("Token "+x.name+" ("+tok+") disalin!");}catch{flash(x.name+" | @"+x.username+" | Token: "+tok);}}));}acts.appendChild(mkBtn("Kartu PDF","btn-ok btn-sm",()=>openCardModal([x])));acts.appendChild(mkBtn("Reset Token","btn-info btn-sm",async()=>{const r=await api("/api/teachers/"+encodeURIComponent(x.id)+"/reset-token",{method:"POST"});if(r&&r.teacher){showCreds([Object.assign({id:x.id},r.teacher)]);flash("Token baru untuk "+r.teacher.name+" tersimpan permanen: "+r.teacher.token);loadAll(false);}}));acts.appendChild(mkBtn("Hapus","btn-out-red btn-sm",async()=>{await api("/api/teachers/"+encodeURIComponent(x.id),{method:"DELETE"});flash("Guru "+x.name+" dihapus");loadAll();}));row.appendChild(left);row.appendChild(acts);trw.appendChild(row);});}',
+  'function openRfidModal(t){rfidTargetTeacher=t;$("rfidModalSub").textContent="Guru: "+t.name+" (@"+(t.username||"-")+")";$("rfidModalIn").value=t.savedRfid||"";$("rfidModalErr").textContent="";$("rfidModal").classList.remove("hide");setTimeout(()=>{const i=$("rfidModalIn");i.focus();i.select();},60);}',
+  'function closeRfidModal(){rfidTargetTeacher=null;$("rfidModal").classList.add("hide");}',
+  'function renderTeachersList(ts){const trw=$("tRows");trw.textContent="";if(!ts.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada data guru. Tambahkan guru manual atau impor Excel (.xlsx/.csv).";trw.appendChild(p);return;}ts.forEach(x=>{const u=String(x.username||"").toLowerCase();const tok=String(x.savedToken||knownTokens[x.id]||knownTokens[u]||"");if(tok){knownTokens[x.id]=tok;if(u)knownTokens[u]=tok;}const rfid=String(x.savedRfid||"");const hasRfid=Boolean(rfid||x.rfidUidHash);const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const nm=document.createElement("div");nm.className="item-title";nm.textContent=x.name;const sub=document.createElement("div");sub.className="item-sub";const showTok=Boolean(tok&&(showAllSavedTokens||revealedTokIds[x.id]));const rfidTxt=hasRfid?(" · RFID: "+(rfid?(showTok?rfid:("••••"+rfid.slice(-4))):"Terdaftar")):"";sub.textContent="@"+(x.username||"-")+(x.telegramUserId?(" · TG: "+x.telegramUserId):"")+(tok?(" · Token: "+(showTok?tok:"••••••")):" · Token lama (tetap bisa login · klik Reset agar tampil permanen)")+rfidTxt;left.appendChild(nm);left.appendChild(sub);const acts=document.createElement("div");acts.className="item-acts";const exp=x.expiresAtMillis>0;const isExp=exp&&x.expiresAtMillis<=Date.now();const stTxt=!x.active?"Nonaktif":(exp?(isExp?"Kedaluwarsa":"Berjangka s.d. "+new Date(x.expiresAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"Guru Tetap");acts.appendChild(mkBadge(stTxt,!x.active||isExp?"b-red":(exp?"b-gold":"b-blue")));if(hasRfid)acts.appendChild(mkBadge("RFID Aktif","b-gold"));if(tok){acts.appendChild(mkBtn(showTok?"Tutup":"Lihat","btn-out btn-sm",()=>{revealedTokIds[x.id]=!revealedTokIds[x.id];renderTeachersList(allTeachersCache);}));acts.appendChild(mkBtn("Salin","btn-sec btn-sm",async()=>{const txt="Portal Guru IFP SMK BKC ("+location.origin+"/guru)\\nNama: "+x.name+"\\nUsername: "+(x.username||"-")+"\\nToken: "+tok+(rfid?("\\nUID RFID: "+rfid):"");try{await navigator.clipboard.writeText(txt);flash("Token "+x.name+" ("+tok+") disalin!");}catch{flash(x.name+" | @"+x.username+" | Token: "+tok);}}));}acts.appendChild(mkBtn(hasRfid?"Ubah RFID":"Tap RFID","btn-out btn-sm",()=>openRfidModal(x)));acts.appendChild(mkBtn("Kartu PDF","btn-ok btn-sm",()=>openCardModal([x])));acts.appendChild(mkBtn("Reset Token","btn-info btn-sm",async()=>{const r=await api("/api/teachers/"+encodeURIComponent(x.id)+"/reset-token",{method:"POST"});if(r&&r.teacher){showCreds([Object.assign({id:x.id},r.teacher)]);flash("Token baru untuk "+r.teacher.name+" tersimpan permanen: "+r.teacher.token);loadAll(false);}}));acts.appendChild(mkBtn("Hapus","btn-out-red btn-sm",async()=>{await api("/api/teachers/"+encodeURIComponent(x.id),{method:"DELETE"});flash("Guru "+x.name+" dihapus");loadAll();}));row.appendChild(left);row.appendChild(acts);trw.appendChild(row);});}',
   'async function loadAll(isAuto){const [h,d,c,t,s,cfg,tok,pc]=await Promise.all([api("/api/health"),api("/api/devices"),api("/api/classes"),api("/api/teachers"),api("/api/support/messages"),api("/api/settings"),api("/api/totp/current"),api("/api/pairing/code")]);',
   'const activeEl=document.activeElement;',
   'if(h&&typeof h.announcement==="string"&&activeEl!==$("annIn"))$("annIn").value=h.announcement;',
@@ -1638,12 +1707,18 @@ const ADMIN_HTML = [
   '$("addClsBtn").onclick=async()=>{const name=$("clsName").value.trim();if(!name)return;const btn=$("addClsBtn");btn.disabled=true;try{await api("/api/classes",{method:"POST",body:JSON.stringify({name})});$("clsName").value="";flash("Kelas "+name+" tersimpan permanen & otomatis sinkron ke APK!");await loadAll(false);}catch(e){flash("Gagal menyimpan kelas: "+e.message);}finally{btn.disabled=false;}};',
   '$("clsName").addEventListener("keydown",e=>{if(e.key==="Enter")$("addClsBtn").click();});',
   '$("importClsBtn").onclick=async()=>{const f=$("clsImportFile").files&&$("clsImportFile").files[0];if(!f){flash("Pilih file Excel (.xlsx) atau .csv kelas terlebih dahulu");return;}const btn=$("importClsBtn");btn.disabled=true;btn.textContent="Mengimpor...";try{const r=await fetch("/api/classes/import",{method:"POST",credentials:"same-origin",headers:adminHeaders("application/octet-stream"),body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal import kelas");$("clsImportFile").value="";flash("Berhasil mengimpor "+d.importedCount+" kelas dari file! Otomatis sinkron ke APK.");loadAll(false);}catch(e){flash("Gagal import kelas: "+e.message);}finally{btn.disabled=false;btn.textContent="Import Excel Kelas (.xlsx / .csv)";}};',
-  '$("importTBtn").onclick=async()=>{const f=$("tImportFile").files&&$("tImportFile").files[0];if(!f){flash("Pilih file Excel (.xlsx) atau .csv daftar guru terlebih dahulu");return;}const btn=$("importTBtn");btn.disabled=true;btn.textContent="Mengimpor...";try{const r=await fetch("/api/teachers/import",{method:"POST",credentials:"same-origin",headers:adminHeaders("application/octet-stream"),body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal import guru");$("tImportFile").value="";showCreds(d.created||[]);flash("Berhasil mengimpor "+d.importedCount+" guru! Lihat daftar Username & Token di kotak kuning.");loadAll(false);}catch(e){flash("Gagal import guru: "+e.message);}finally{btn.disabled=false;btn.textContent="Import Excel Guru (.xlsx / .csv)";}};',
-  '$("addTBtn").onclick=async()=>{const mins=Number($("tDur").value||0);const name=$("tName").value.trim()||(mins>0?"Token Darurat ("+mins+"m)":"");if(!name){flash("Isi Nama Guru terlebih dahulu.");return;}const rawTokIn=$("tTok").value.replace(/\\D/g,"");if(rawTokIn.length>0&&rawTokIn.length!==6){flash("Token manual harus tepat 6 angka (atau kosongkan agar dibuat acak otomatis).");return;}const btn=$("addTBtn");btn.disabled=true;try{const username=$("tUser").value.trim().replace(/^@/,"");const rawToken=rawTokIn.slice(0,6);const telegramUserId=$("tTg").value.replace(/\\D/g,"");const expiresAtMillis=mins>0?(Date.now()+mins*60000):0;const r=await api("/api/teachers",{method:"POST",body:JSON.stringify({name,username,rawToken,telegramUserId,expiresAtMillis})});if(!r||!r.teacher)throw new Error("Server tidak mengonfirmasi penyimpanan akun guru.");const saved=r.teacher;const u=saved.username||username||"";$("tName").value="";$("tUser").value="";$("tTok").value="";$("tTg").value="";$("tDur").value="0";showCreds([{id:saved.id,name:saved.name,username:u,token:r.generatedToken||rawToken}]);flash("Tersimpan permanen di server & sinkron ke APK: "+saved.name+(u?" (@"+u+")":"")+(r.generatedToken?" · Token: "+r.generatedToken:""));await loadAll(false);}catch(e){flash("GAGAL menyimpan guru: "+e.message);}finally{btn.disabled=false;}};',
+  '$("importTBtn").onclick=async()=>{const f=$("tImportFile").files&&$("tImportFile").files[0];if(!f){flash("Pilih file Excel (.xlsx) atau .csv daftar guru terlebih dahulu");return;}const btn=$("importTBtn");btn.disabled=true;btn.textContent="Mengimpor...";try{const r=await fetch("/api/teachers/import",{method:"POST",credentials:"same-origin",headers:adminHeaders("application/octet-stream"),body:f});const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||"Gagal import guru");$("tImportFile").value="";showCreds(d.created||[]);flash("Berhasil mengimpor "+d.importedCount+" guru"+(d.rfidCount?(" ("+d.rfidCount+" kartu RFID terhubung)"):"")+"! Tersimpan permanen & sinkron ke Panel IFP.");loadAll(false);}catch(e){flash("Gagal import guru: "+e.message);}finally{btn.disabled=false;btn.textContent="Import Excel Guru & RFID (.xlsx / .csv)";}};',
+  '$("tRfid").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();const v=$("tRfid").value.trim();if(v)flash("Kartu RFID terbaca ("+v+"). Klik Simpan / Buat Token untuk menyimpan.");if(!$("tName").value.trim())$("tName").focus();else $("addTBtn").focus();}});',
+  '$("addTBtn").onclick=async()=>{const mins=Number($("tDur").value||0);const name=$("tName").value.trim()||(mins>0?"Token Darurat ("+mins+"m)":"");if(!name){flash("Isi Nama Guru terlebih dahulu.");return;}const rawTokIn=$("tTok").value.replace(/\\D/g,"");if(rawTokIn.length>0&&rawTokIn.length!==6){flash("Token manual harus tepat 6 angka (atau kosongkan agar dibuat acak otomatis).");return;}const btn=$("addTBtn");btn.disabled=true;try{const username=$("tUser").value.trim().replace(/^@/,"");const rawToken=rawTokIn.slice(0,6);const rfidUid=$("tRfid").value.trim();const telegramUserId=$("tTg").value.replace(/\\D/g,"");const expiresAtMillis=mins>0?(Date.now()+mins*60000):0;const r=await api("/api/teachers",{method:"POST",body:JSON.stringify({name,username,rawToken,rfidUid,telegramUserId,expiresAtMillis})});if(!r||!r.teacher)throw new Error("Server tidak mengonfirmasi penyimpanan akun guru.");const saved=r.teacher;const u=saved.username||username||"";$("tName").value="";$("tUser").value="";$("tTok").value="";$("tRfid").value="";$("tTg").value="";$("tDur").value="0";showCreds([{id:saved.id,name:saved.name,username:u,token:r.generatedToken||rawToken}]);flash("Tersimpan permanen di server & sinkron ke APK: "+saved.name+(u?" (@"+u+")":"")+(r.generatedToken?" · Token: "+r.generatedToken:"")+(saved.savedRfid?" · RFID: "+saved.savedRfid:""));await loadAll(false);}catch(e){flash("GAGAL menyimpan guru: "+e.message);}finally{btn.disabled=false;}};',
+  'async function submitRfidModal(uidVal){if(!rfidTargetTeacher)return;const btn=$("saveRfidModalBtn");btn.disabled=true;$("rfidModalErr").textContent="";try{const r=await api("/api/teachers/"+encodeURIComponent(rfidTargetTeacher.id)+"/rfid",{method:"POST",body:JSON.stringify({rfidUid:uidVal})});const nm=rfidTargetTeacher.name;closeRfidModal();flash(uidVal?("Kartu RFID ("+(r.savedRfid||uidVal)+") tersimpan untuk "+nm+" & sinkron ke semua Panel IFP!"):("Kartu RFID "+nm+" dihapus."));await loadAll(false);}catch(e){$("rfidModalErr").textContent=e.message||"Gagal menyimpan kartu RFID";}finally{btn.disabled=false;}}',
+  '$("closeRfidModalBtn").onclick=closeRfidModal;$("cancelRfidModalBtn").onclick=closeRfidModal;',
+  '$("saveRfidModalBtn").onclick=()=>submitRfidModal($("rfidModalIn").value.trim());',
+  '$("clearRfidModalBtn").onclick=()=>submitRfidModal("");',
+  '$("rfidModalIn").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();submitRfidModal($("rfidModalIn").value.trim());}});',
   '$("supSendBtn").onclick=async()=>{const teacherUsername=$("supUser").value.trim().replace(/^@/,"");const text=$("supTxt").value.trim();if(!teacherUsername||!text)return;try{await api("/api/support/reply",{method:"POST",body:JSON.stringify({teacherUsername,text})});$("supTxt").value="";flash("Balasan dikirim ke aplikasi Guru @"+teacherUsername);loadAll(false);}catch(e){flash("Gagal mengirim balasan: "+e.message);}};',
   '$("toggleAllTokBtn").onclick=()=>{showAllSavedTokens=!showAllSavedTokens;$("toggleAllTokBtn").textContent=showAllSavedTokens?"Sembunyikan Token":"Tampilkan Semua Token";renderTeachersList(allTeachersCache);};',
-  '$("copyAllTeachersBtn").onclick=async()=>{const list=allTeachersCache.filter(x=>x.active!==false);if(!list.length){flash("Belum ada guru terdaftar.");return;}const lines=list.map((x,i)=>(i+1)+". "+x.name+" | Username: "+(x.username||"-")+" | Token: "+(x.savedToken||"(reset untuk tampil)"));const txt="Daftar Akun Portal Guru IFP SMK BKC ("+location.origin+"/guru)\\n"+lines.join("\\n");try{await navigator.clipboard.writeText(txt);flash("Semua daftar akun & token guru ("+list.length+" guru) disalin!");}catch{flash("Gagal menyalin otomatis — gunakan tombol Unduh CSV.");}};',
-  '$("exportTeachersCsvBtn").onclick=()=>{const list=allTeachersCache;if(!list.length){flash("Belum ada guru terdaftar.");return;}const q=String.fromCharCode(34);const esc=v=>q+String(v||"").replace(/"/g,q+q)+q;const rows=["Nama Guru,Username,Token 6 Digit,ID Telegram"].concat(list.map(x=>[esc(x.name),esc(x.username),esc(x.savedToken||""),esc(x.telegramUserId||"")].join(",")));const blob=new Blob(["\\uFEFF"+rows.join("\\n")],{type:"text/csv;charset=utf-8"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="daftar-guru-token-ifp-bkc.csv";a.click();flash("Daftar guru & token ("+list.length+" guru) diunduh sebagai CSV.");};',
+  '$("copyAllTeachersBtn").onclick=async()=>{const list=allTeachersCache.filter(x=>x.active!==false);if(!list.length){flash("Belum ada guru terdaftar.");return;}const lines=list.map((x,i)=>(i+1)+". "+x.name+" | Username: "+(x.username||"-")+" | Token: "+(x.savedToken||"(reset untuk tampil)")+(x.savedRfid?(" | RFID: "+x.savedRfid):""));const txt="Daftar Akun Portal Guru IFP SMK BKC ("+location.origin+"/guru)\\n"+lines.join("\\n");try{await navigator.clipboard.writeText(txt);flash("Semua daftar akun & token guru ("+list.length+" guru) disalin!");}catch{flash("Gagal menyalin otomatis — gunakan tombol Unduh CSV.");}};',
+  '$("exportTeachersCsvBtn").onclick=()=>{const list=allTeachersCache;if(!list.length){flash("Belum ada guru terdaftar.");return;}const q=String.fromCharCode(34);const esc=v=>q+String(v||"").replace(/"/g,q+q)+q;const rows=["Nama Guru,Username,Token 6 Digit,UID Kartu RFID,ID Telegram"].concat(list.map(x=>[esc(x.name),esc(x.username),esc(x.savedToken||""),esc(x.savedRfid||""),esc(x.telegramUserId||"")].join(",")));const blob=new Blob(["\\uFEFF"+rows.join("\\n")],{type:"text/csv;charset=utf-8"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="daftar-guru-token-rfid-ifp-bkc.csv";a.click();flash("Daftar guru, token & UID RFID ("+list.length+" guru) diunduh sebagai CSV.");};',
   '$("printCredsBtn").onclick=()=>openCardModal(lastCredList);',
   '$("printAllCardsBtn").onclick=()=>openCardModal(allTeachersCache.filter(x=>x.active!==false));',
   '$("closeCardModalBtn").onclick=()=>$("cardModal").classList.add("hide");',
@@ -1937,7 +2012,7 @@ const httpServer = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && cleanPath === '/api/teachers/template.csv') {
     res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="template-guru-ifp-bkc.csv"' });
-    return res.end('\uFEFFNama Guru;Username;Token 6 Digit;ID Telegram\r\nIbu Siti Aminah;busiti;123456;\r\nPak Budi Santoso;pakbudi;;\r\n');
+    return res.end('\uFEFFNama Guru;Username;Token 6 Digit;UID Kartu RFID;ID Telegram\r\nIbu Siti Aminah;busiti;123456;0008451234;\r\nPak Budi Santoso;pakbudi;;0009123456;\r\n');
   }
   if (req.method === 'GET' && cleanPath === '/api/classes/template.csv') {
     res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="template-kelas-ifp-bkc.csv"' });
@@ -2300,14 +2375,18 @@ const httpServer = http.createServer((req, res) => {
   if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'teachers' && parts[2] && parts[3] === 'reset-token') {
     const t = state.teachers.find(x => x.id === parts[2]);
     if (!t) return send(res, 404, { ok: false, error: 'teacher_not_found' });
+    const existingRfid = decryptRfidUid(t.rfidUidEnc);
     const newTok = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     const salt = crypto.randomBytes(12).toString('hex');
     t.tokenSalt = salt;
     t.tokenHash = hashTeacherToken(salt, newTok);
     t.tokenEnc = encryptTeacherToken(newTok);
+    if (existingRfid) {
+      t.rfidUidHash = hashRfidUid(salt, existingRfid);
+    }
     t.active = true;
     saveState();
-    return send(res, 200, { ok: true, teacher: { name: t.name, username: t.username || slugUsername(t.name), token: newTok } });
+    return send(res, 200, { ok: true, teacher: { name: t.name, username: t.username || slugUsername(t.name), token: newTok, savedRfid: existingRfid } });
   }
 
   if (req.method === 'POST' && cleanPath === '/api/apk/upload') {
@@ -2413,18 +2492,20 @@ const httpServer = http.createServer((req, res) => {
         }
 
         let start = 0;
-        let nameCol = -1, userCol = -1, tokCol = -1, tgCol = -1;
+        let nameCol = -1, userCol = -1, tokCol = -1, rfidCol = -1, tgCol = -1;
         const h0 = rows[0].map(c => c.toLowerCase());
-        const isHeader = h0.some(c => c.includes('nama') || c.includes('guru') || c.includes('username') || c.includes('token') || c.includes('password') || c === 'no');
+        const isHeader = h0.some(c => c.includes('nama') || c.includes('guru') || c.includes('username') || c.includes('token') || c.includes('password') || c.includes('rfid') || c.includes('kartu') || c.includes('card') || c.includes('uid') || c === 'no');
         if (isHeader) {
           start = 1;
           nameCol = h0.findIndex(c => c.includes('nama') || c.includes('guru'));
-          userCol = h0.findIndex(c => c.includes('user'));
-          tokCol = h0.findIndex(c => c.includes('token') || c.includes('pass') || c.includes('pin') || c.includes('kode'));
-          tgCol = h0.findIndex(c => c.includes('tele') || c === 'tg');
+          rfidCol = h0.findIndex(c => c.includes('rfid') || c.includes('kartu') || c.includes('card') || c === 'uid' || c.includes('uid ') || c.includes(' uid') || c.includes('badge'));
+          userCol = h0.findIndex((c, idx) => idx !== rfidCol && c.includes('user'));
+          tokCol = h0.findIndex((c, idx) => idx !== rfidCol && (c.includes('token') || c.includes('pass') || c.includes('pin') || c.includes('kode')));
+          tgCol = h0.findIndex((c, idx) => idx !== rfidCol && (c.includes('tele') || c === 'tg'));
           if (nameCol < 0) nameCol = (h0[0] === 'no' ? 1 : 0);
         }
         const created = [];
+        let rfidCount = 0;
         for (let i = start; i < rows.length; i++) {
           const r = rows[i];
           if (!r.length) continue;
@@ -2434,39 +2515,73 @@ const httpServer = http.createServer((req, res) => {
           }
           const name = String(r[nCol] || '').trim();
           if (!name || /^\d+$/.test(name)) continue;
-          const fbUserIdx = (!isHeader || (nCol + 1 !== tokCol && nCol + 1 !== tgCol)) ? (nCol + 1) : -1;
-          const fbTokIdx = (!isHeader || (nCol + 2 !== userCol && nCol + 2 !== tgCol)) ? (nCol + 2) : -1;
-          const fbTgIdx = (!isHeader || (nCol + 3 !== userCol && nCol + 3 !== tokCol)) ? (nCol + 3) : -1;
+          const usedCols = new Set([nCol, userCol, tokCol, rfidCol, tgCol].filter(x => x >= 0));
+          const fbUserIdx = (!isHeader || !usedCols.has(nCol + 1)) ? (nCol + 1) : -1;
+          const fbTokIdx = (!isHeader || !usedCols.has(nCol + 2)) ? (nCol + 2) : -1;
+          const fbRfidIdx = (!isHeader || !usedCols.has(nCol + 3)) ? (nCol + 3) : -1;
+          const fbTgIdx = (!isHeader || !usedCols.has(nCol + 4)) ? (nCol + 4) : -1;
           let rawUser = userCol >= 0 ? String(r[userCol] || '').trim() : (fbUserIdx >= 0 ? String(r[fbUserIdx] || '').trim() : '');
           let rawTok = tokCol >= 0 ? String(r[tokCol] || '').trim() : (fbTokIdx >= 0 ? String(r[fbTokIdx] || '').trim() : '');
+          let rawRfid = rfidCol >= 0 ? String(r[rfidCol] || '').trim() : (fbRfidIdx >= 0 ? String(r[fbRfidIdx] || '').trim() : '');
           const rawTg = tgCol >= 0 ? String(r[tgCol] || '').trim() : (fbTgIdx >= 0 ? String(r[fbTgIdx] || '').trim() : '');
-          if (userCol < 0 && tokCol < 0 && /^\d{6}$/.test(rawUser) && !rawTok) {
+          if (userCol < 0 && rfidCol < 0 && /^\d{7,16}$/.test(rawUser) && !rawRfid) {
+            rawRfid = rawUser;
+            rawUser = '';
+          } else if (userCol < 0 && tokCol < 0 && /^\d{6}$/.test(rawUser) && !rawTok) {
             rawTok = rawUser;
             rawUser = '';
           }
           const cleanTok = rawTok.replace(/\D/g, '');
-          const token = cleanTok.length === 6 ? cleanTok : String(crypto.randomInt(0, 1000000)).padStart(6, '0');
           const username = rawUser.replace(/^@/, '').toLowerCase().replace(/[^a-z0-9_.]/g, '') || slugUsername(name);
           const telegramUserId = rawTg.replace(/\D/g, '');
-          const salt = crypto.randomBytes(12).toString('hex');
-          const existingIdx = state.teachers.findIndex(t => String(t.username || '').toLowerCase() === username);
+          const cleanRfid = cleanRfidDisplay(rawRfid);
+          const normName = name.toLowerCase();
+          let existingIdx = state.teachers.findIndex(t => String(t.username || '').toLowerCase() === username);
+          if (existingIdx < 0) {
+            existingIdx = state.teachers.findIndex(t => String(t.name || '').trim().toLowerCase() === normName);
+          }
+          const prev = existingIdx >= 0 ? state.teachers[existingIdx] : null;
+          const keepExistingToken = Boolean(prev && cleanTok.length !== 6 && prev.tokenSalt && prev.tokenHash);
+          const salt = keepExistingToken ? prev.tokenSalt : crypto.randomBytes(12).toString('hex');
+          const token = keepExistingToken
+            ? (decryptTeacherToken(prev.tokenEnc) || '')
+            : (cleanTok.length === 6 ? cleanTok : String(crypto.randomInt(0, 1000000)).padStart(6, '0'));
+          const tokenHash = keepExistingToken ? prev.tokenHash : hashTeacherToken(salt, token);
+          const tokenEnc = keepExistingToken ? (prev.tokenEnc || '') : encryptTeacherToken(token);
+          let rfidUidHash = '';
+          let rfidUidEnc = '';
+          if (cleanRfid) {
+            rfidUidHash = hashRfidUid(salt, cleanRfid);
+            rfidUidEnc = encryptRfidUid(cleanRfid);
+            rfidCount++;
+          } else if (prev) {
+            const prevRfid = decryptRfidUid(prev.rfidUidEnc);
+            if (prevRfid) {
+              rfidUidHash = hashRfidUid(salt, prevRfid);
+              rfidUidEnc = prev.rfidUidEnc;
+            } else if (keepExistingToken && prev.rfidUidHash) {
+              rfidUidHash = prev.rfidUidHash;
+            }
+          }
           const entry = {
-            id: existingIdx >= 0 ? state.teachers[existingIdx].id : ('t_' + crypto.randomBytes(4).toString('hex')),
+            id: prev ? prev.id : ('t_' + crypto.randomBytes(4).toString('hex')),
             name,
-            username,
-            telegramUserId,
+            username: prev ? (prev.username || username) : username,
+            telegramUserId: telegramUserId || (prev ? (prev.telegramUserId || '') : ''),
             tokenSalt: salt,
-            tokenHash: hashTeacherToken(salt, token),
-            tokenEnc: encryptTeacherToken(token),
+            tokenHash,
+            tokenEnc,
+            rfidUidHash,
+            rfidUidEnc,
             active: true,
             expiresAtMillis: 0
           };
           if (existingIdx >= 0) state.teachers[existingIdx] = entry; else state.teachers.unshift(entry);
-          created.push({ id: entry.id, name, username, token, telegramUserId });
+          created.push({ id: entry.id, name, username: entry.username, token, savedRfid: cleanRfid || decryptRfidUid(rfidUidEnc), telegramUserId: entry.telegramUserId });
         }
         if (!created.length) return send(res, 400, { ok: false, error: 'Tidak ada baris guru valid ditemukan. Pastikan ada kolom Nama Guru.' });
         saveState();
-        return send(res, 200, { ok: true, importedCount: created.length, created, teachers: state.teachers.map(toAdminTeacher).filter(Boolean) });
+        return send(res, 200, { ok: true, importedCount: created.length, rfidCount, created, teachers: state.teachers.map(toAdminTeacher).filter(Boolean) });
       } catch (e) {
         return send(res, 400, { ok: false, error: 'Gagal membaca file spreadsheet: ' + (e.message || 'format tidak valid') });
       }
@@ -2594,11 +2709,40 @@ const httpServer = http.createServer((req, res) => {
         devices: Object.keys(state.devices).map(k => getDevice(k))
       });
     }
+    if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'teachers' && parts[2] && parts[3] === 'rfid') {
+      const t = state.teachers.find(x => x.id === parts[2]);
+      if (!t) return send(res, 404, { ok: false, error: 'Guru tidak ditemukan.' });
+      const rawRfid = String(body.rfidUid || '').trim();
+      if (!rawRfid) {
+        t.rfidUidHash = '';
+        t.rfidUidEnc = '';
+        saveState();
+        return send(res, 200, { ok: true, teacher: toAdminTeacher(t), savedRfid: '' });
+      }
+      const cleanDisp = cleanRfidDisplay(rawRfid);
+      if (!cleanDisp) {
+        return send(res, 400, { ok: false, error: 'UID RFID tidak valid (minimal 4 karakter angka/huruf).' });
+      }
+      const conflict = findRfidConflict(cleanDisp, t.id);
+      if (conflict) {
+        return send(res, 409, { ok: false, error: 'Kartu RFID ini sudah dipakai oleh guru lain (' + conflict.name + ').' });
+      }
+      if (!t.tokenSalt) t.tokenSalt = crypto.randomBytes(12).toString('hex');
+      t.rfidUidHash = hashRfidUid(t.tokenSalt, cleanDisp);
+      t.rfidUidEnc = encryptRfidUid(cleanDisp);
+      saveState();
+      return send(res, 200, { ok: true, teacher: toAdminTeacher(t), savedRfid: cleanDisp });
+    }
     if (req.method === 'POST' && cleanPath === '/api/teachers') {
       let entry = body;
       let generatedToken = '';
       const hasExplicitId = Boolean(entry && String(entry.id || '').trim());
       const explicitUser = String((entry && entry.username) || '').trim().replace(/^@/, '').toLowerCase().replace(/[^a-z0-9_.]/g, '');
+      const rawRfidIn = String((entry && entry.rfidUid) || '').trim();
+      const cleanRfidIn = rawRfidIn ? cleanRfidDisplay(rawRfidIn) : '';
+      if (rawRfidIn && !cleanRfidIn) {
+        return send(res, 400, { ok: false, error: 'UID Kartu RFID minimal 4 karakter angka/huruf (atau kosongkan).' });
+      }
       if (!entry.tokenHash) {
         const name = String(entry.name || '').trim();
         if (!name) return send(res, 400, { ok: false, error: 'Nama guru wajib diisi.' });
@@ -2611,19 +2755,34 @@ const httpServer = http.createServer((req, res) => {
         const salt = crypto.randomBytes(12).toString('hex');
         const id = hasExplicitId ? String(entry.id).trim() : ('t_' + crypto.randomBytes(4).toString('hex'));
         const username = explicitUser || ensureUniqueUsername(slugUsername(name), id);
-        entry = { id, name, username, telegramUserId: String(entry.telegramUserId || '').replace(/\D/g, ''), tokenSalt: salt, tokenHash: hashTeacherToken(salt, generatedToken), tokenEnc: encryptTeacherToken(generatedToken), active: true, expiresAtMillis: Number(entry.expiresAtMillis || 0) };
-      } else {
-        const name = String(entry.name || '').trim();
-        if (!name) return send(res, 400, { ok: false, error: 'Nama guru wajib diisi.' });
-        const id = hasExplicitId ? String(entry.id).trim() : ('t_' + crypto.randomBytes(4).toString('hex'));
-        const username = explicitUser || ensureUniqueUsername(slugUsername(name), id);
         entry = {
           id,
           name,
           username,
           telegramUserId: String(entry.telegramUserId || '').replace(/\D/g, ''),
-          tokenSalt: String(entry.tokenSalt || ''),
+          tokenSalt: salt,
+          tokenHash: hashTeacherToken(salt, generatedToken),
+          tokenEnc: encryptTeacherToken(generatedToken),
+          rfidUidHash: cleanRfidIn ? hashRfidUid(salt, cleanRfidIn) : '',
+          rfidUidEnc: cleanRfidIn ? encryptRfidUid(cleanRfidIn) : '',
+          active: true,
+          expiresAtMillis: Number(entry.expiresAtMillis || 0)
+        };
+      } else {
+        const name = String(entry.name || '').trim();
+        if (!name) return send(res, 400, { ok: false, error: 'Nama guru wajib diisi.' });
+        const id = hasExplicitId ? String(entry.id).trim() : ('t_' + crypto.randomBytes(4).toString('hex'));
+        const username = explicitUser || ensureUniqueUsername(slugUsername(name), id);
+        const salt = String(entry.tokenSalt || '');
+        entry = {
+          id,
+          name,
+          username,
+          telegramUserId: String(entry.telegramUserId || '').replace(/\D/g, ''),
+          tokenSalt: salt,
           tokenHash: String(entry.tokenHash || ''),
+          rfidUidHash: cleanRfidIn ? hashRfidUid(salt, cleanRfidIn) : String(entry.rfidUidHash || '').trim().toLowerCase(),
+          rfidUidEnc: cleanRfidIn ? encryptRfidUid(cleanRfidIn) : '',
           active: entry.active !== false,
           expiresAtMillis: Number(entry.expiresAtMillis || 0)
         };
@@ -2633,10 +2792,27 @@ const httpServer = http.createServer((req, res) => {
       if (idx < 0 && explicitUser) {
         idx = state.teachers.findIndex(t => String(t.username || '').toLowerCase() === normUser);
       }
+      const targetId = idx >= 0 ? state.teachers[idx].id : entry.id;
+      if (cleanRfidIn) {
+        const conflict = findRfidConflict(cleanRfidIn, targetId);
+        if (conflict) {
+          return send(res, 409, { ok: false, error: 'Kartu RFID ini sudah dipakai oleh guru lain (' + conflict.name + ').' });
+        }
+      }
       if (idx >= 0) {
-        entry.id = state.teachers[idx].id;
-        if (!entry.tokenEnc && state.teachers[idx].tokenEnc && state.teachers[idx].tokenHash === entry.tokenHash) {
-          entry.tokenEnc = state.teachers[idx].tokenEnc;
+        const prev = state.teachers[idx];
+        entry.id = prev.id;
+        if (!entry.tokenEnc && prev.tokenEnc && prev.tokenHash === entry.tokenHash) {
+          entry.tokenEnc = prev.tokenEnc;
+        }
+        if (!cleanRfidIn) {
+          const prevRfid = decryptRfidUid(prev.rfidUidEnc);
+          if (prevRfid) {
+            entry.rfidUidHash = hashRfidUid(entry.tokenSalt, prevRfid);
+            entry.rfidUidEnc = prev.rfidUidEnc;
+          } else if (prev.rfidUidHash && prev.tokenSalt === entry.tokenSalt) {
+            entry.rfidUidHash = prev.rfidUidHash;
+          }
         }
         state.teachers[idx] = entry;
       } else {
@@ -2784,9 +2960,12 @@ const httpServer = http.createServer((req, res) => {
             telegramUserId: String(t.telegramUserId || '').replace(/\D/g, ''),
             tokenSalt: String(t.tokenSalt),
             tokenHash: String(t.tokenHash),
+            rfidUidHash: String(t.rfidUidHash || '').trim().toLowerCase(),
             active: t.active !== false,
             expiresAtMillis: Number(t.expiresAtMillis || 0)
           };
+          if (typeof t.tokenEnc === 'string' && t.tokenEnc.startsWith('v1:')) normalized.tokenEnc = t.tokenEnc;
+          if (typeof t.rfidUidEnc === 'string' && t.rfidUidEnc.startsWith('v1:')) normalized.rfidUidEnc = t.rfidUidEnc;
           const idx = state.teachers.findIndex(x => x.id === tid || String(x.username || '').toLowerCase() === u);
           if (idx >= 0) state.teachers[idx] = normalized; else state.teachers.push(normalized);
         }
@@ -2908,6 +3087,19 @@ const httpServer = http.createServer((req, res) => {
           return send(res, 200, { unlocked: true, teacherName: actor, expiresAtMillis: dev.expiresAtMillis });
         }
         return send(res, 200, { unlocked: false, reason: 'invalid_token', expiresAtMillis: 0 });
+      }
+      if (req.method === 'POST' && parts[3] === 'rfid-unlock') {
+        markDeviceHeartbeat(dev);
+        const matchedTeacher = verifyTeacherRfid(body.rfidUid);
+        if (matchedTeacher) {
+          const mins = Math.max(0, Number(body.durationMinutes || 0));
+          const actor = matchedTeacher.name;
+          dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'rfid_card'; dev.activeTeacherName = actor;
+          saveState();
+          notifyAdmins('💳 [' + dev.roomName + '] Dibuka via Kartu RFID oleh ' + actor + (mins > 0 ? ' (' + mins + ' mnt)' : ' (Tanpa batas)'));
+          return send(res, 200, { unlocked: true, teacherName: actor, expiresAtMillis: dev.expiresAtMillis });
+        }
+        return send(res, 200, { unlocked: false, reason: 'unregistered_rfid', expiresAtMillis: 0 });
       }
       if (req.method === 'POST' && parts[3] === 'qr-unlock') {
         let rawQrId = String(parts[2] || '');

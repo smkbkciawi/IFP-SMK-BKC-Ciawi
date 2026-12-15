@@ -83,6 +83,7 @@ fun IfpUnlockedScreen(
         UnlockSource.OFFLINE_TOTP -> "Token Offline"
         UnlockSource.TEACHER_TOKEN_OFFLINE -> "Token Guru (Offline)"
         UnlockSource.QR_SCAN -> "Scan QR"
+        UnlockSource.RFID_CARD -> "Kartu RFID 125 kHz"
         UnlockSource.ADMIN -> "Admin"
     }
     val remainingText = if (uiState.sessionRemainingSeconds >= 0L) {

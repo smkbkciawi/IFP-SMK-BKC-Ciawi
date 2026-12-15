@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Contactless
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.QrCode2
@@ -639,11 +640,36 @@ private fun GlassClockBlock(
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = "$greetingText · Silakan masukkan token guru untuk memulai kelas.",
+            text = "$greetingText · Tempel Kartu RFID Guru, Scan QR, atau masukkan token 6 digit.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = if (isWide) TextAlign.Start else TextAlign.Center
         )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        GlassPill(
+            tint = MaterialTheme.colorScheme.tertiary,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("lock_rfid_ready_pill")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Contactless,
+                    contentDescription = "Pembaca Kartu RFID Aktif",
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "RFID 125 kHz Siap · Tempel Kartu Guru",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
+        }
 
         if (announcement.isNotBlank()) {
             Spacer(modifier = Modifier.height(if (isXlIfp75) 20.dp else 14.dp))
@@ -854,7 +880,7 @@ private fun GlassKeypadPanel(
                     }
                     else -> {
                         Text(
-                            text = "Masukkan 6 Digit Token Guru",
+                            text = "Tap Kartu RFID atau Ketik 6 Digit Token",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

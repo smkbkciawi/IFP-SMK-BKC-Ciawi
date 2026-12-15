@@ -37,6 +37,29 @@ object TeacherTokenHasher {
         )
     }
 
+    fun normalizeRfidUid(rawUid: String): String {
+        val cleaned = rawUid.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+        if (cleaned.length < 4 || cleaned.length > 32) return ""
+        val stripped = cleaned.trimStart('0')
+        return if (stripped.isNotEmpty()) stripped else "0"
+    }
+
+    fun hashRfidUid(rawUid: String, saltHex: String): String {
+        val norm = normalizeRfidUid(rawUid)
+        if (norm.isEmpty() || saltHex.isBlank()) return ""
+        return sha256Hex("rfid:$saltHex:$norm")
+    }
+
+    fun verifyRfidUid(candidateUid: String, saltHex: String, expectedHashHex: String): Boolean {
+        val norm = normalizeRfidUid(candidateUid)
+        if (norm.isEmpty() || saltHex.isBlank() || expectedHashHex.isBlank()) return false
+        val actual = sha256Hex("rfid:$saltHex:$norm")
+        return MessageDigest.isEqual(
+            actual.toByteArray(Charsets.UTF_8),
+            expectedHashHex.lowercase().toByteArray(Charsets.UTF_8)
+        )
+    }
+
     private fun randomSaltHex(): String {
         val bytes = ByteArray(12)
         secureRandom.nextBytes(bytes)
