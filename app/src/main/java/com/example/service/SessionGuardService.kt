@@ -54,7 +54,10 @@ class SessionGuardService : Service() {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
                 serviceScope.launch {
                     val cfg = repository.getCurrentConfig()
-                    if (cfg.role == AppRole.IFP && !cfg.isLocked && cfg.lockOnScreenOff) {
+                    if (cfg.isMaintenancePausedNow()) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    } else if (cfg.role == AppRole.IFP && !cfg.isLocked && cfg.lockOnScreenOff) {
                         triggerLockAndNotifyServer(reason = "screen_off_auto_lock")
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
@@ -128,7 +131,7 @@ class SessionGuardService : Service() {
             var tickCount = 0
             while (isActive) {
                 val config = repository.getCurrentConfig()
-                if (config.role != AppRole.IFP || config.isLocked) {
+                if (config.role != AppRole.IFP || config.isLocked || config.isMaintenancePausedNow()) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     break

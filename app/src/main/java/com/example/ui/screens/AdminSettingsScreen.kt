@@ -169,6 +169,9 @@ fun AdminSettingsScreen(
     onCleanDummyTeachersQuick: () -> Unit,
     onReleaseKioskMaintenance: () -> Unit,
     onReapplyKioskHardening: () -> Unit,
+    onPauseAppForMaintenance: (durationMinutes: Int) -> Unit = {},
+    onResumeAppFromMaintenance: () -> Unit = {},
+    onClearDeviceOwnerPermanently: () -> Unit = {},
     onInstallAppUpdate: () -> Unit = {},
     onSave: (
         role: AppRole,
@@ -364,6 +367,8 @@ fun AdminSettingsScreen(
                                     onChangeAdminPinQuick = onChangeAdminPinQuick,
                                     onCleanDummyTeachersQuick = onCleanDummyTeachersQuick,
                                     onDismissIssuedToken = onDismissIssuedToken,
+                                    onPauseAppForMaintenance = onPauseAppForMaintenance,
+                                    onResumeAppFromMaintenance = onResumeAppFromMaintenance,
                                     onShowMessage = onShowMessage,
                                     onSyncTwoWay = onSyncTwoWay,
                                     onNavigate = { selectedSection = it }
@@ -410,6 +415,7 @@ fun AdminSettingsScreen(
                                     onSetLockOnScreenOff = onSetLockOnScreenOff,
                                     onReleaseKioskMaintenance = onReleaseKioskMaintenance,
                                     onReapplyKioskHardening = onReapplyKioskHardening,
+                                    onClearDeviceOwnerPermanently = onClearDeviceOwnerPermanently,
                                     onInstallAppUpdate = onInstallAppUpdate,
                                     onSave = onSave,
                                     onShowMessage = onShowMessage
@@ -495,6 +501,8 @@ private fun AdminDashboardTab(
     onChangeAdminPinQuick: (String) -> Unit,
     onCleanDummyTeachersQuick: () -> Unit,
     onDismissIssuedToken: () -> Unit,
+    onPauseAppForMaintenance: (durationMinutes: Int) -> Unit,
+    onResumeAppFromMaintenance: () -> Unit,
     onShowMessage: (String) -> Unit,
     onSyncTwoWay: (forceMerge: Boolean) -> Unit,
     onNavigate: (AdminLteSection) -> Unit
@@ -507,6 +515,8 @@ private fun AdminDashboardTab(
     var quickNewPin by remember { mutableStateOf("") }
     var quickPinError by remember { mutableStateOf<String?>(null) }
     var emergencyDurationMinutes by remember { mutableIntStateOf(120) }
+    var pauseDurationMinutes by remember { mutableIntStateOf(60) }
+    var showPauseConfirmDialog by remember { mutableStateOf(false) }
     var newTodoTitle by remember { mutableStateOf("") }
     val classCount = maxOf(cfg.classRooms.size, 1)
     val unlockedCount = uiState.remoteDevices.count { !it.locked } +
@@ -591,6 +601,121 @@ private fun AdminDashboardTab(
                 )
             }
         }
+    }
+
+    // Dedicated Pause / Maintenance Control Card (protected by Admin PIN / 6-digit TOTP gate)
+    val isPausedNow = cfg.isMaintenancePausedNow(uiState.currentTimeMillis)
+    AdminLteCard(
+        title = "Matikan Sementara Aplikasi IFP (Mode Maintenance)",
+        accentColor = if (isPausedNow) AdminLteDanger else AdminLteInfo
+    ) {
+        Text(
+            text = if (isPausedNow) {
+                "Status saat ini: NONAKTIF SEMENTARA. Layar Hisense bebas dipakai seperti Android biasa (tetap nonaktif meski di-restart)."
+            } else {
+                "Gunakan untuk servis, ujian khusus, atau jaga-jaga jika ingin menghentikan kunci layar sementara. Proteksi anti-uninstall tetap aman."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = AdminLteMuted
+        )
+
+        if (isPausedNow) {
+            Button(
+                onClick = onResumeAppFromMaintenance,
+                colors = ButtonDefaults.buttonColors(containerColor = AdminLteSuccess, contentColor = Color.White),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("admin_resume_app_protection_button")
+            ) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Aktifkan Kembali Kunci IFP Sekarang")
+            }
+        } else {
+            val pauseOptions = listOf(
+                60 to "1 Jam",
+                180 to "3 Jam",
+                720 to "12 Jam",
+                0 to "Tanpa Batas"
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                pauseOptions.forEach { (mins, label) ->
+                    FilterChip(
+                        selected = pauseDurationMinutes == mins,
+                        onClick = { pauseDurationMinutes = mins },
+                        label = { Text(label) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("admin_pause_duration_$mins")
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = { showPauseConfirmDialog = true },
+                border = BorderStroke(1.2.dp, AdminLteDanger),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("admin_pause_app_button")
+            ) {
+                Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = AdminLteDanger, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(
+                    text = "Matikan Sementara & Buka Desktop Hisense",
+                    color = AdminLteDanger,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+
+    if (showPauseConfirmDialog) {
+        val selectedLabel = when (pauseDurationMinutes) {
+            60 -> "1 Jam (otomatis kunci lagi setelah 1 jam)"
+            180 -> "3 Jam (otomatis kunci lagi setelah 3 jam)"
+            720 -> "12 Jam (otomatis kunci lagi setelah 12 jam)"
+            else -> "Tanpa Batas (tetap nonaktif sampai Admin aktifkan lagi)"
+        }
+        AlertDialog(
+            onDismissRequest = { showPauseConfirmDialog = false },
+            icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AdminLteDanger) },
+            title = { Text("Matikan Sementara Aplikasi IFP?") },
+            text = {
+                Text(
+                    "Panel ${cfg.roomName} akan langsung keluar ke Desktop Hisense dan berhenti mengunci selama: $selectedLabel.\n\nAktivitas ini juga dicatat ke Telegram Admin."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPauseConfirmDialog = false
+                        onPauseAppForMaintenance(pauseDurationMinutes)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AdminLteDanger, contentColor = Color.White),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_pause_app_button")
+                ) {
+                    Text("Ya, Matikan Sementara")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showPauseConfirmDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Batal")
+                }
+            }
+        )
     }
 
     // Active Device & Quick Role Card
@@ -1466,6 +1591,7 @@ private fun AdminServerTab(
     onSetLockOnScreenOff: (Boolean) -> Unit,
     onReleaseKioskMaintenance: () -> Unit,
     onReapplyKioskHardening: () -> Unit,
+    onClearDeviceOwnerPermanently: () -> Unit,
     onInstallAppUpdate: () -> Unit,
     onSave: (
         role: AppRole,
@@ -2069,6 +2195,8 @@ private fun AdminServerTab(
             }
 
             if (uiState.isDeviceOwner) {
+                var showClearOwnerDialog by remember { mutableStateOf(false) }
+
                 if (uiState.isMaintenanceUnlocked || !uiState.isHardeningActive) {
                     Button(
                         onClick = onReapplyKioskHardening,
@@ -2093,8 +2221,58 @@ private fun AdminServerTab(
                             .heightIn(min = 48.dp)
                             .testTag("release_kiosk_maintenance_button")
                     ) {
-                        Text("Mode Maintenance (Lepas Blokir)", color = AdminLteDanger)
+                        Text("Lepas Blokir Anti-Oprek Sementara", color = AdminLteDanger)
                     }
+                }
+
+                OutlinedButton(
+                    onClick = { showClearOwnerDialog = true },
+                    border = BorderStroke(1.dp, AdminLteDanger.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("clear_device_owner_button")
+                ) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AdminLteDanger, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("Cabut Device Owner (Untuk Uninstall / Servis)", color = AdminLteDanger)
+                }
+
+                if (showClearOwnerDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showClearOwnerDialog = false },
+                        icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AdminLteDanger) },
+                        title = { Text("Cabut Device Owner Permanen?") },
+                        text = {
+                            Text(
+                                "Tindakan ini mencabut hak Device Owner agar aplikasi IFP bisa di-uninstall normal atau panel Hisense dikirim servis.\n\nUntuk memasang mode Kiosk lagi nanti, jalankan ulang installer 1-klik dari laptop/flashdisk."
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showClearOwnerDialog = false
+                                    onClearDeviceOwnerPermanently()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = AdminLteDanger, contentColor = Color.White),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("confirm_clear_device_owner_button")
+                            ) {
+                                Text("Ya, Cabut Device Owner")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { showClearOwnerDialog = false },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Batal")
+                            }
+                        }
+                    )
                 }
             }
         }

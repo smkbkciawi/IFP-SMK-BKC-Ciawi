@@ -97,8 +97,15 @@ data class AppConfig(
     val adminTodos: List<AdminTodoItem> = emptyList(),
     val schoolAnnouncement: String = DEFAULT_SCHOOL_ANNOUNCEMENT,
     val pendingServerLockSync: Boolean = false,
-    val lastKnownBootCount: Int = -1
-)
+    val lastKnownBootCount: Int = -1,
+    val isAppPaused: Boolean = false,
+    val appPausedUntilMillis: Long = 0L,
+    val appPausedAtMillis: Long = 0L
+) {
+    fun isMaintenancePausedNow(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        return isAppPaused && (appPausedUntilMillis <= 0L || nowMillis < appPausedUntilMillis)
+    }
+}
 
 @JsonClass(generateAdapter = true)
 data class HealthResponse(
@@ -167,6 +174,36 @@ data class FullSyncResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class ManagedSchoolAppDto(
+    val id: String = "",
+    val name: String = "",
+    val packageName: String = "",
+    val versionCode: Int = 0,
+    val versionName: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val downloadPath: String = "",
+    val uploadedAtMillis: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class ManagedAppReportRequest(
+    val appId: String,
+    val status: String,
+    val packageName: String = "",
+    val versionCode: Long = 0L,
+    val versionName: String = "",
+    val sha256: String = "",
+    val message: String = "",
+    val roomName: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SimpleOkResponse(
+    val ok: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
 data class DeviceStatusDto(
     val deviceId: String = "",
     val roomName: String? = null,
@@ -186,7 +223,8 @@ data class DeviceStatusDto(
     val latestApkUpdatedAtMillis: Long = 0L,
     val otaAutoUpdateEnabled: Boolean = true,
     val otaWindowHoursWib: String? = null,
-    val otaTriggerId: Int = 0
+    val otaTriggerId: Int = 0,
+    val managedApps: List<ManagedSchoolAppDto> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)

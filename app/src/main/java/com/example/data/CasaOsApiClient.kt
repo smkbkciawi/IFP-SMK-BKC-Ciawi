@@ -278,6 +278,23 @@ class CasaOsApiClient {
         )
     }
 
+    suspend fun reportManagedAppStatus(
+        baseUrl: String,
+        apiToken: String,
+        deviceId: String,
+        request: ManagedAppReportRequest
+    ): ApiResult<SimpleOkResponse> {
+        val safeId = sanitizePathSegment(deviceId)
+        return post(
+            baseUrl = baseUrl,
+            path = "/api/devices/$safeId/managed-apps/report",
+            apiToken = apiToken,
+            bodyObj = request,
+            bodyClass = ManagedAppReportRequest::class.java,
+            responseClass = SimpleOkResponse::class.java
+        )
+    }
+
     suspend fun lockAllDevices(
         baseUrl: String,
         apiToken: String,

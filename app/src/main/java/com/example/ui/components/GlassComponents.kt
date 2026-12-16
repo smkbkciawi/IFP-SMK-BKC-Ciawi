@@ -22,16 +22,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Calendar
+import kotlin.math.hypot
 
 /**
- * Bright, eye-friendly sunlit backdrop inspired by SMK Bhakti Kencana Ciawi's logo:
- * Warm ivory canvas with soft Kencana Gold & delicate CIAWI Crimson ambient glow (zero green).
+ * Crisp, architectural Smart Classroom backdrop for 75" Hisense IFP (SMK Bhakti Kencana Ciawi).
+ * Replaces vague radial blobs with:
+ * - Warm sunlit ivory-to-parchment editorial canvas (zero glare, WCAG AAA readability)
+ * - Official SMK BKC dual-tone top institutional stripe (Kencana Gold + Ciawi Crimson)
+ * - Subtle interactive smartboard dot-matrix drafting grid fading gently toward center
+ * - Crisp diagonal geometric accent facets & precision drafting corner brackets (zero circles, zero green)
  */
 @Composable
 fun GlassBackdrop(
@@ -40,42 +47,155 @@ fun GlassBackdrop(
 ) {
     val ivoryTop = MaterialTheme.colorScheme.background
     val warmCreamMid = MaterialTheme.colorScheme.surfaceVariant
-    val goldGlow = Color(0xFFFACC15).copy(alpha = 0.24f)
-    val warmHoneyGlow = Color(0xFFF59E0B).copy(alpha = 0.14f)
-    val crimsonWhisper = MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f)
+    val goldAccent = MaterialTheme.colorScheme.primary
+    val crimsonAccent = MaterialTheme.colorScheme.secondary
+    val royalBlueAccent = Color(0xFF1554A3)
+    val warmGoldRibbon = Color(0xFFD49B27)
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(
-                Brush.linearGradient(
-                    colors = listOf(ivoryTop, warmCreamMid, Color.White),
-                    start = Offset.Zero,
-                    end = Offset(1200f, 1800f)
+                Brush.verticalGradient(
+                    colors = listOf(
+                        ivoryTop,
+                        warmCreamMid.copy(alpha = 0.72f),
+                        Color(0xFFFFFDF7)
+                    )
                 )
             )
             .drawBehind {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(goldGlow, Color.Transparent),
-                        center = Offset(size.width * 0.12f, size.height * 0.14f),
-                        radius = size.maxDimension * 0.54f
+                val w = size.width
+                val h = size.height
+
+                // 1. Subtle angled architectural facet ribbons (clean geometric polygons, zero blobs)
+                val topRightFacet = Path().apply {
+                    moveTo(w * 0.68f, 0f)
+                    lineTo(w, 0f)
+                    lineTo(w, h * 0.44f)
+                    lineTo(w * 0.84f, h * 0.24f)
+                    close()
+                }
+                drawPath(
+                    path = topRightFacet,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            warmGoldRibbon.copy(alpha = 0.08f),
+                            goldAccent.copy(alpha = 0.025f)
+                        ),
+                        start = Offset(w * 0.68f, 0f),
+                        end = Offset(w, h * 0.44f)
                     )
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(crimsonWhisper, Color.Transparent),
-                        center = Offset(size.width * 0.90f, size.height * 0.18f),
-                        radius = size.maxDimension * 0.42f
+
+                val topRightThinStrip = Path().apply {
+                    moveTo(w * 0.79f, 0f)
+                    lineTo(w * 0.85f, 0f)
+                    lineTo(w, h * 0.20f)
+                    lineTo(w, h * 0.27f)
+                    close()
+                }
+                drawPath(
+                    path = topRightThinStrip,
+                    color = crimsonAccent.copy(alpha = 0.045f)
+                )
+
+                val bottomLeftFacet = Path().apply {
+                    moveTo(0f, h * 0.62f)
+                    lineTo(w * 0.22f, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(
+                    path = bottomLeftFacet,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            royalBlueAccent.copy(alpha = 0.055f),
+                            goldAccent.copy(alpha = 0.02f)
+                        ),
+                        start = Offset(0f, h * 0.62f),
+                        end = Offset(w * 0.22f, h)
                     )
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(warmHoneyGlow, Color.Transparent),
-                        center = Offset(size.width * 0.72f, size.height * 0.90f),
-                        radius = size.maxDimension * 0.50f
-                    )
+
+                // Crisp architectural hairlines framing the angled facets
+                drawLine(
+                    color = goldAccent.copy(alpha = 0.16f),
+                    start = Offset(w * 0.68f, 0f),
+                    end = Offset(w, h * 0.44f),
+                    strokeWidth = 1.dp.toPx()
                 )
+                drawLine(
+                    color = crimsonAccent.copy(alpha = 0.11f),
+                    start = Offset(w * 0.79f, 0f),
+                    end = Offset(w, h * 0.27f),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawLine(
+                    color = royalBlueAccent.copy(alpha = 0.13f),
+                    start = Offset(0f, h * 0.62f),
+                    end = Offset(w * 0.22f, h),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                // 2. Smartboard precision dot-matrix grid (crisp micro-squares, fading near center)
+                val gridStep = 28.dp.toPx()
+                val dotSize = 1.8.dp.toPx()
+                val centerX = w * 0.5f
+                val centerY = h * 0.5f
+                val maxDist = hypot(centerX, centerY).coerceAtLeast(1f)
+                var y = gridStep * 0.8f
+                while (y < h - gridStep * 0.4f) {
+                    var x = gridStep * 0.8f
+                    while (x < w - gridStep * 0.4f) {
+                        val distRatio = (hypot(x - centerX, y - centerY) / maxDist).coerceIn(0f, 1f)
+                        // Stronger near edges, ultra-clean near central content
+                        val dotAlpha = 0.03f + (distRatio * distRatio) * 0.10f
+                        drawRect(
+                            color = goldAccent.copy(alpha = dotAlpha),
+                            topLeft = Offset(x - dotSize / 2f, y - dotSize / 2f),
+                            size = Size(dotSize, dotSize)
+                        )
+                        x += gridStep
+                    }
+                    y += gridStep
+                }
+
+                // 3. Official SMK Bhakti Kencana Ciawi top institutional accent ribbon (Gold + Crimson)
+                val stripeHeight = 4.5.dp.toPx()
+                val splitX = w * 0.72f
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(goldAccent, warmGoldRibbon),
+                        startX = 0f,
+                        endX = splitX
+                    ),
+                    topLeft = Offset.Zero,
+                    size = Size(splitX, stripeHeight)
+                )
+                drawRect(
+                    color = crimsonAccent,
+                    topLeft = Offset(splitX, 0f),
+                    size = Size(w - splitX, stripeHeight)
+                )
+                drawLine(
+                    color = goldAccent.copy(alpha = 0.22f),
+                    start = Offset(0f, stripeHeight + 1.dp.toPx()),
+                    end = Offset(w, stripeHeight + 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                // 4. Subtle smart-display corner drafting brackets
+                val inset = 18.dp.toPx()
+                val arm = 16.dp.toPx()
+                val bracketColor = goldAccent.copy(alpha = 0.20f)
+                val stroke = 1.25.dp.toPx()
+                // Top-left
+                drawLine(bracketColor, Offset(inset, inset + stripeHeight), Offset(inset + arm, inset + stripeHeight), stroke)
+                drawLine(bracketColor, Offset(inset, inset + stripeHeight), Offset(inset, inset + stripeHeight + arm), stroke)
+                // Bottom-right
+                drawLine(bracketColor, Offset(w - inset, h - inset), Offset(w - inset - arm, h - inset), stroke)
+                drawLine(bracketColor, Offset(w - inset, h - inset), Offset(w - inset, h - inset - arm), stroke)
             }
             .windowInsetsPadding(WindowInsets.safeDrawing),
         content = content
@@ -83,12 +203,12 @@ fun GlassBackdrop(
 }
 
 /**
- * Clean, bright frosted porcelain glass card with soft warm elevation and gold-tinted rim.
+ * Clean, bright frosted porcelain glass card with crisp architectural border and soft warm depth.
  */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 26.dp,
+    cornerRadius: Dp = 24.dp,
     highlightAccent: Color? = null,
     contentPadding: PaddingValues = PaddingValues(22.dp),
     onClick: (() -> Unit)? = null,
@@ -99,36 +219,36 @@ fun GlassCard(
     val fillBrush = if (highlightAccent != null) {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.96f),
-                highlightAccent.copy(alpha = 0.06f).compositeOverWhite()
+                Color.White.copy(alpha = 0.98f),
+                highlightAccent.copy(alpha = 0.055f).compositeOverWhite()
             )
         )
     } else {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.95f),
-                Color(0xFFFFFCF3).copy(alpha = 0.90f)
+                Color.White.copy(alpha = 0.98f),
+                Color(0xFFFFFDF7).copy(alpha = 0.95f)
             )
         )
     }
     val borderBrush = Brush.linearGradient(
         colors = listOf(
-            (highlightAccent ?: outlineColor).copy(alpha = if (highlightAccent != null) 0.45f else 0.55f),
-            outlineColor.copy(alpha = 0.28f),
-            (highlightAccent ?: outlineColor).copy(alpha = 0.35f)
+            (highlightAccent ?: outlineColor).copy(alpha = if (highlightAccent != null) 0.50f else 0.62f),
+            outlineColor.copy(alpha = 0.30f),
+            (highlightAccent ?: outlineColor).copy(alpha = 0.42f)
         )
     )
 
     val cardBase = modifier
         .shadow(
-            elevation = 8.dp,
+            elevation = 10.dp,
             shape = shape,
-            ambientColor = Color(0xFFB37400).copy(alpha = 0.12f),
-            spotColor = Color(0xFF5D4620).copy(alpha = 0.10f)
+            ambientColor = Color(0xFF9A6000).copy(alpha = 0.12f),
+            spotColor = Color(0xFF4A371A).copy(alpha = 0.10f)
         )
         .clip(shape)
         .background(fillBrush)
-        .border(1.dp, borderBrush, shape)
+        .border(1.2.dp, borderBrush, shape)
 
     val interactiveModifier = if (onClick != null) {
         cardBase.clickable(onClick = onClick)
@@ -148,12 +268,12 @@ private fun Color.compositeOverWhite(): Color {
         red = red * a + (1f - a),
         green = green * a + (1f - a),
         blue = blue * a + (1f - a),
-        alpha = 0.94f
+        alpha = 0.96f
     )
 }
 
 /**
- * Clean frosted pill/capsule for status tags, QR button, and quick actions on light surfaces.
+ * Clean porcelain pill/capsule for status tags, QR button, and quick actions on light surfaces.
  */
 @Composable
 fun GlassPill(
@@ -169,8 +289,8 @@ fun GlassPill(
     val fillBrush = if (isNeutral) {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.96f),
-                Color(0xFFFFFAF0).copy(alpha = 0.90f)
+                Color.White.copy(alpha = 0.98f),
+                Color(0xFFFFFBF2).copy(alpha = 0.94f)
             )
         )
     } else {
@@ -181,7 +301,7 @@ fun GlassPill(
             )
         )
     }
-    val borderColor = if (isNeutral) outlineColor.copy(alpha = 0.65f) else tint.copy(alpha = 0.36f)
+    val borderColor = if (isNeutral) outlineColor.copy(alpha = 0.65f) else tint.copy(alpha = 0.38f)
 
     val base = modifier
         .clip(shape)

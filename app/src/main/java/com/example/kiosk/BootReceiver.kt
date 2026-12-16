@@ -44,33 +44,44 @@ class BootReceiver : BroadcastReceiver() {
                 }.getOrDefault(-1)
 
                 if (config.isSetupComplete && config.role == AppRole.IFP) {
-                    repo.lockScreen(pendingServerSync = true)
-                    if (isBoot && currentBootCount > 0) {
-                        repo.saveBootCount(currentBootCount)
-                    }
-                    KioskController.syncKioskState(
-                        context = appContext,
-                        isIfpRole = true,
-                        isLocked = true
-                    )
-
-                    val lockReason = if (isShutdown) "device_shutdown" else "device_rebooted"
-                    val synced = pushLockToCasaOs(config, lockReason)
-                    if (synced) {
-                        repo.clearPendingServerLockSync()
-                    }
-
-                    if (isBoot) {
-                        repo.enqueueAlert(
-                            type = "DEVICE_REBOOTED",
-                            actorName = "Sistem",
-                            detail = "Panel ${config.roomName} baru saja dinyalakan/di-restart dan otomatis terkunci."
-                        )
-                        val launchIntent = Intent(appContext, MainActivity::class.java).apply {
-                            this.action = MainActivity.ACTION_LOCK_NOW
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    val now = System.currentTimeMillis()
+                    if (config.isMaintenancePausedNow(now)) {
+                        if (isBoot && currentBootCount > 0) {
+                            repo.saveBootCount(currentBootCount)
                         }
-                        runCatching { appContext.startActivity(launchIntent) }
+                        KioskController.setHomeLauncherActive(appContext, enabled = false)
+                    } else {
+                        if (config.isAppPaused) {
+                            repo.clearAppPaused()
+                        }
+                        repo.lockScreen(pendingServerSync = true)
+                        if (isBoot && currentBootCount > 0) {
+                            repo.saveBootCount(currentBootCount)
+                        }
+                        KioskController.syncKioskState(
+                            context = appContext,
+                            isIfpRole = true,
+                            isLocked = true
+                        )
+
+                        val lockReason = if (isShutdown) "device_shutdown" else "device_rebooted"
+                        val synced = pushLockToCasaOs(config, lockReason)
+                        if (synced) {
+                            repo.clearPendingServerLockSync()
+                        }
+
+                        if (isBoot) {
+                            repo.enqueueAlert(
+                                type = "DEVICE_REBOOTED",
+                                actorName = "Sistem",
+                                detail = "Panel ${config.roomName} baru saja dinyalakan/di-restart dan otomatis terkunci."
+                            )
+                            val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+                                this.action = MainActivity.ACTION_LOCK_NOW
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            }
+                            runCatching { appContext.startActivity(launchIntent) }
+                        }
                     }
                 } else {
                     KioskController.setHomeLauncherActive(appContext, enabled = false)

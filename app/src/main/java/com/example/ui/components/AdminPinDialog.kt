@@ -62,7 +62,7 @@ fun AdminPinDialog(
                     text = if (isFirstTimeSetup) {
                         "Buat PIN Admin minimal 4 angka untuk mengamankan Menu Admin, server CasaOS, dan daftar guru."
                     } else {
-                        "Masukkan PIN Admin untuk mengubah server CasaOS, daftar kelas, atau akun guru."
+                        "Masukkan PIN Admin atau Token Dinamis 6 digit (dari Web/Telegram) untuk membuka Menu Admin & opsi matikan sementara aplikasi."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -72,8 +72,8 @@ fun AdminPinDialog(
                     onValueChange = { next ->
                         pinInput = next.filter { it.isDigit() }.take(8)
                     },
-                    label = { Text("PIN Admin") },
-                    placeholder = { Text("Demo: 1234") },
+                    label = { Text(if (isFirstTimeSetup) "PIN Admin Baru" else "PIN Admin / Token 6 Digit") },
+                    placeholder = { Text(if (isFirstTimeSetup) "Minimal 4 angka" else "PIN Admin atau Token 6 digit") },
                     singleLine = true,
                     visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),

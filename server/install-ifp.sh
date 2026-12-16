@@ -121,6 +121,7 @@ const DATA_FILE = process.env.DATA_FILE || '/app/data/data.json';
 const BACKUP_DIR = process.env.BACKUP_DIR || '/app/backup';
 const VAULT_FILE = path.join(BACKUP_DIR, 'data-latest.json');
 const APK_FILE = process.env.APK_FILE || '/app/data/IFP-SMK-BKC-Ciawi.apk';
+const MANAGED_APPS_DIR = path.join(path.dirname(DATA_FILE), 'managed-apps');
 const APK_DOWNLOAD_URL = String(process.env.APK_DOWNLOAD_URL || '').trim();
 const RAW_GH_REPO = String(process.env.GITHUB_APK_REPO || 'smkbkciawi/IFP-SMK-BKC-Ciawi').trim();
 const GITHUB_APK_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(RAW_GH_REPO) ? RAW_GH_REPO : '';
@@ -144,6 +145,7 @@ let state = {
   devices: {},
   teachers: [],
   classes: [],
+  managedApps: [],
   supportMessages: [],
   announcement: DEFAULT_ANN,
   offlineAlertEnabled: true,
@@ -162,7 +164,7 @@ let state = {
     otaWindowHoursWib: '15-22'
   }
 };
-const SERVER_VERSION = '3.3-tgbtn';
+const SERVER_VERSION = '3.5-mdm';
 const DATA_BAK_FILE = DATA_FILE + '.bak';
 const TOKEN_VAULT_KEY = crypto.createHash('sha256').update((API_TOKEN || 'bkc') + ':' + (SECRET || 'ifp') + ':tok-vault-v1').digest();
 let saveSeq = 0;
@@ -272,6 +274,30 @@ function sanitizeClassRecord(c) {
   const id = String(c.id || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || name.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'X-FARMASI-1';
   return { id, name };
 }
+function sanitizeManagedApp(a) {
+  if (!a || typeof a !== 'object') return null;
+  const id = String(a.id || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+  const fileName = path.basename(String(a.fileName || '').trim());
+  if (!id || !fileName) return null;
+  const targetScope = String(a.targetScope || 'ALL').toUpperCase() === 'SELECTED' ? 'SELECTED' : 'ALL';
+  const targetDeviceIds = Array.isArray(a.targetDeviceIds)
+    ? Array.from(new Set(a.targetDeviceIds.map(x => String(x || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '-')).filter(Boolean)))
+    : [];
+  return {
+    id,
+    name: String(a.name || fileName.replace(/\.apk$/i, '')).trim().slice(0, 80) || 'Aplikasi Sekolah',
+    packageName: String(a.packageName || '').trim().slice(0, 140),
+    versionCode: Number.isFinite(Number(a.versionCode)) ? Math.max(0, Math.floor(Number(a.versionCode))) : 0,
+    versionName: String(a.versionName || '').trim().slice(0, 40),
+    fileName,
+    sizeBytes: Number.isFinite(Number(a.sizeBytes)) ? Math.max(0, Math.floor(Number(a.sizeBytes))) : 0,
+    sha256: String(a.sha256 || '').trim().toLowerCase(),
+    enabled: a.enabled !== false,
+    targetScope,
+    targetDeviceIds,
+    uploadedAtMillis: Number.isFinite(Number(a.uploadedAtMillis)) ? Math.max(0, Math.floor(Number(a.uploadedAtMillis))) : Date.now()
+  };
+}
 function loadStateFromFile(fp) {
   if (!fs.existsSync(fp)) return false;
   const raw = fs.readFileSync(fp, 'utf8');
@@ -281,6 +307,7 @@ function loadStateFromFile(fp) {
   state.devices = parsed.devices && typeof parsed.devices === 'object' ? parsed.devices : {};
   state.teachers = Array.isArray(parsed.teachers) ? parsed.teachers.map(sanitizeTeacherRecord).filter(Boolean) : [];
   state.classes = Array.isArray(parsed.classes) ? parsed.classes.map(sanitizeClassRecord).filter(Boolean) : [];
+  state.managedApps = Array.isArray(parsed.managedApps) ? parsed.managedApps.map(sanitizeManagedApp).filter(Boolean) : [];
   state.supportMessages = Array.isArray(parsed.supportMessages) ? parsed.supportMessages.slice(-200) : [];
   if (typeof parsed.announcement === 'string' && parsed.announcement.trim()) state.announcement = parsed.announcement.trim();
   if (typeof parsed.offlineAlertEnabled === 'boolean') state.offlineAlertEnabled = parsed.offlineAlertEnabled;
@@ -648,7 +675,7 @@ function getApkUpdateSummary() {
 }
 
 function formatAlertMsg(a) {
-  const icons = { WRONG_TOKEN_LIMIT: '🚨', STUDENT_TAMPER_WARNING: '⚠️', ADMIN_PIN_FAILED: '🚨', DEVICE_REBOOTED: '⚡', SCREEN_UNLOCKED: '🔓', SCREEN_LOCKED: '🔒' };
+  const icons = { WRONG_TOKEN_LIMIT: '🚨', STUDENT_TAMPER_WARNING: '⚠️', ADMIN_PIN_FAILED: '🚨', DEVICE_REBOOTED: '⚡', SCREEN_UNLOCKED: '🔓', SCREEN_LOCKED: '🔒', MAINTENANCE_PAUSED: '⏸️', MAINTENANCE_RESUMED: '🔒' };
   const icon = icons[a.type] || 'ℹ️';
   const delayed = (Date.now() - Number(a.occurredAtMillis || Date.now())) > 60000 ? ' [Tertunda saat offline]' : '';
   return icon + ' [' + (a.roomName || a.deviceId) + ']' + delayed + '\n' + (a.detail || a.type) + (a.actorName ? '\nPelaku: ' + a.actorName : '');
@@ -1364,8 +1391,9 @@ let apkMetaCache = { key: '', versionCode: 0, versionName: '', sha256: '' };
 function parseAxmlManifestVersion(buf) {
   let versionCode = 0;
   let versionName = '';
+  let packageName = '';
   try {
-    if (!buf || buf.length < 16 || buf.readUInt16LE(0) !== 0x0003) return { versionCode, versionName };
+    if (!buf || buf.length < 16 || buf.readUInt16LE(0) !== 0x0003) return { versionCode, versionName, packageName };
     const strings = [];
     const resIds = [];
     let pos = buf.readUInt16LE(2);
@@ -1416,6 +1444,9 @@ function parseAxmlManifestVersion(buf) {
             } else if (resId === 0x0101021c || aName === 'versionName') {
               if (valType === 0x03 && valData >= 0 && valData < strings.length) versionName = strings[valData];
               else if (aRawValIdx >= 0 && aRawValIdx < strings.length) versionName = strings[aRawValIdx];
+            } else if (aName === 'package') {
+              if (valType === 0x03 && valData >= 0 && valData < strings.length) packageName = strings[valData];
+              else if (aRawValIdx >= 0 && aRawValIdx < strings.length) packageName = strings[aRawValIdx];
             }
           }
           break;
@@ -1424,7 +1455,71 @@ function parseAxmlManifestVersion(buf) {
       pos += chunkSize;
     }
   } catch {}
-  return { versionCode, versionName };
+  return { versionCode, versionName, packageName };
+}
+
+function getManagedAppsForDevice(deviceId) {
+  const cleanDevId = String(deviceId || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '-');
+  const list = Array.isArray(state.managedApps) ? state.managedApps : [];
+  const out = [];
+  for (const raw of list) {
+    const a = sanitizeManagedApp(raw);
+    if (!a || !a.enabled) continue;
+    if (a.targetScope === 'SELECTED' && (!cleanDevId || !a.targetDeviceIds.includes(cleanDevId))) continue;
+    const fp = path.join(MANAGED_APPS_DIR, a.fileName);
+    if (!fs.existsSync(fp)) continue;
+    out.push({
+      id: a.id,
+      name: a.name,
+      packageName: a.packageName || '',
+      versionCode: a.versionCode || 0,
+      versionName: a.versionName || '',
+      sizeBytes: a.sizeBytes || 0,
+      sha256: a.sha256 || '',
+      downloadPath: '/api/managed-apps/' + encodeURIComponent(a.id) + '/download',
+      uploadedAtMillis: a.uploadedAtMillis || 0
+    });
+  }
+  return out;
+}
+
+function summarizeManagedAppsForAdmin() {
+  const devs = Object.keys(state.devices || {}).map(k => getDevice(k));
+  const list = Array.isArray(state.managedApps) ? state.managedApps : [];
+  return list.map(raw => {
+    const a = sanitizeManagedApp(raw);
+    if (!a) return null;
+    const fp = path.join(MANAGED_APPS_DIR, a.fileName);
+    const fileExists = fs.existsSync(fp);
+    const targetedDevs = a.targetScope === 'SELECTED'
+      ? devs.filter(d => a.targetDeviceIds.includes(d.deviceId))
+      : devs;
+    let installedCount = 0;
+    let failedCount = 0;
+    const panelStates = targetedDevs.map(d => {
+      const rep = (d.managedApps && typeof d.managedApps === 'object') ? d.managedApps[a.id] : null;
+      const isOk = Boolean(rep && (rep.status === 'INSTALLED' || rep.status === 'SKIPPED_ALREADY_INSTALLED') && (!a.sha256 || !rep.sha256 || rep.sha256 === a.sha256));
+      const isFail = Boolean(rep && rep.status === 'FAILED');
+      if (isOk) installedCount++;
+      else if (isFail) failedCount++;
+      return {
+        deviceId: d.deviceId,
+        roomName: d.roomName || d.deviceId,
+        online: Boolean(d.online),
+        isDeviceOwner: Boolean(d.isDeviceOwner),
+        status: isOk ? 'INSTALLED' : (isFail ? 'FAILED' : 'PENDING'),
+        message: rep ? String(rep.message || '') : ''
+      };
+    });
+    return Object.assign({}, a, {
+      fileExists,
+      targetPanelsCount: targetedDevs.length,
+      installedCount,
+      failedCount,
+      pendingCount: Math.max(0, targetedDevs.length - installedCount - failedCount),
+      panelStates
+    });
+  }).filter(Boolean);
 }
 
 function readApkMetadata(filePath, sizeBytes, updatedAtMillis) {
@@ -2079,7 +2174,18 @@ const ADMIN_HTML = [
   '<div class="row"><a class="btn btn-ok" href="/download/apk">Unduh APK Panel IFP</a><button class="btn btn-info" id="syncGhApkBtn">Tarik APK Terbaru dari GitHub</button><button class="btn btn-sec" id="copyApkTabBtn">Salin Link Unduh</button><button class="btn btn-out" id="otaTriggerAllBtn">Update Semua Panel IFP Sekarang</button></div>',
   '<div id="otaHintTxt" class="muted">Memeriksa status sinkronisasi GitHub...</div></div></div>',
   '<div class="card acc-red"><div class="card-accent"></div><div class="card-h"><span id="apkOutdatedHdr">Status Update APK per Panel IFP</span><span id="apkOutdatedBadge" class="badge b-neu">Memeriksa...</span></div><div class="card-b" id="apkOutdatedRows"></div></div>',
-  '<div class="card"><div class="card-accent"></div><div class="card-h"><span>Unggah APK Manual (Cadangan Offline)</span></div><div class="card-b"><div class="row" style="margin-bottom:0"><input id="apkFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-out" id="uploadApkBtn">Unggah APK Manual</button></div></div></div>',
+  '<div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span>Pasang Massal Kiosk 1-Wi-Fi (Hisense 75WM61FE · Android 13)</span><span class="badge b-gold">Batch Wi-Fi · Wireless Pairing · USB</span></div><div class="card-b">',
+  '<div class="msg msg-blue"><b>Cara Pasang Massal Tercepat untuk Unit Baru (1 Wi-Fi Sekolah):</b><br>1. Unduh <b>Installer Windows (.bat)</b> + <b>Template daftar_ifp.csv</b> (otomatis terisi semua kelas sekolah), lalu taruh di 1 folder.<br>2. <i>(Opsional)</i> Taruh semua file <b>.apk tambahan</b> sekolah (WPS Office, Chrome, dll.) ke dalam folder <b>apk_tambahan/</b> — otomatis ikut terpasang di semua IFP!<br>3. Di tiap Hisense baru: konek ke <b>Wi-Fi sekolah</b> & nyalakan <b>Wireless Debugging / Network ADB</b>.<br>4. Klik 2x <b>PASANG_KIOSK_IFP.bat</b> → pilih <b>[1] Batch Massal 1-Wi-Fi</b> (atau <b>[2] Android 13 Wireless Pairing Code</b> / <b>[3] IP:5555</b> / <b>[4] USB</b>) → semua IFP otomatis terpasang APK + Device Owner + Zero-Touch!</div>',
+  '<div class="row"><button class="btn btn-ok" id="dlKioskBatBtn">Unduh Installer Windows (.bat)</button><button class="btn btn-info" id="dlKioskShBtn">Unduh Installer Linux / Mac (.sh)</button><button class="btn btn-out" id="dlKioskCsvBtn">Unduh Template daftar_ifp.csv</button><button class="btn btn-sec" id="copyBugjaegerBtn">Salin Perintah Bugjaeger (HP Android)</button></div>',
+  '<div class="row" style="margin-bottom:0"><input id="kioskRoomIn" placeholder="Nama Kelas untuk perintah cepat Bugjaeger HP (opsional, mis. X Farmasi 1)"></div>',
+  '<div class="muted" style="margin-top:8px"><b>Tip Jaga-Jaga:</b> Setelah aktif Kiosk, Admin tetap bisa mematikan sementara kunci aplikasi kapan saja dari <b>Menu Admin di layar IFP</b> (pakai PIN Admin atau Token Dinamis 6 digit) tanpa menghapus aplikasi.</div></div></div>',
+  '<div class="card acc-gold"><div class="card-accent"></div><div class="card-h"><span>Distribusi APK Sekolah (Silent-Install Otomatis via Wi-Fi)</span><span id="mAppCountBadge" class="badge b-blue">0 Aplikasi</span></div><div class="card-b">',
+  '<div class="msg"><b>App Store Internal Sekolah (Khusus Panel Device Owner):</b> Unggah APK pendukung belajar (mis. Chrome, WPS Office, GeoGebra, Aplikasi Ujian) di sini. Semua panel IFP yang sudah <b>Device Owner</b> akan otomatis mengunduh & <b>Silent-Install diam-diam lewat Wi-Fi</b> tanpa laptop, tanpa flashdisk, dan tanpa klik OK di kelas!</div>',
+  '<div class="row"><input id="mAppNameIn" placeholder="Nama Aplikasi (mis. WPS Office / Chrome — opsional, otomatis dari nama file)"><select id="mAppTargetSel" style="max-width:260px"><option value="ALL">Target: Semua Panel IFP</option></select></div>',
+  '<div class="row"><input id="mAppFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-ok" id="uploadMAppBtn">Unggah & Sebarkan ke IFP</button></div>',
+  '<div id="mAppUploadProg" class="muted hide" style="margin-bottom:10px;font-weight:700;color:var(--blue)"></div>',
+  '<div id="mAppRows"></div></div></div>',
+  '<div class="card"><div class="card-accent"></div><div class="card-h"><span>Unggah APK Utama IFP Manual (Cadangan Offline)</span></div><div class="card-b"><div class="row" style="margin-bottom:0"><input id="apkFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-out" id="uploadApkBtn">Unggah APK Manual</button></div></div></div>',
   '</section>',
   '<section id="tab-support" class="hide"><div class="card acc-blue"><div class="card-accent"></div><div class="card-h">Pesan Bantuan Guru (Tersinkron ke Bot Telegram)</div><div class="card-b"><div class="row">',
   '<input id="supUser" placeholder="Username Guru (mis. busiti)"><input id="supTxt" placeholder="Tulis balasan Admin IT..."><button class="btn btn-ok" id="supSendBtn">Kirim Balasan</button></div>',
@@ -2156,18 +2262,19 @@ const ADMIN_HTML = [
   'function openRfidModal(t){rfidTargetTeacher=t;$("rfidModalSub").textContent="Guru: "+t.name+" (@"+(t.username||"-")+")";$("rfidModalIn").value=t.savedRfid||"";$("rfidModalErr").textContent="";$("rfidModal").classList.remove("hide");setTimeout(()=>{const i=$("rfidModalIn");i.focus();i.select();},60);}',
   'function closeRfidModal(){rfidTargetTeacher=null;$("rfidModal").classList.add("hide");}',
   'function renderTeachersList(ts){const trw=$("tRows");trw.textContent="";if(!ts.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada data guru. Tambahkan guru manual atau impor Excel (.xlsx/.csv).";trw.appendChild(p);return;}ts.forEach(x=>{const u=String(x.username||"").toLowerCase();const tok=String(x.savedToken||knownTokens[x.id]||knownTokens[u]||"");if(tok){knownTokens[x.id]=tok;if(u)knownTokens[u]=tok;}const rfid=String(x.savedRfid||"");const hasRfid=Boolean(rfid||x.rfidUidHash);const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const nm=document.createElement("div");nm.className="item-title";nm.textContent=x.name;const sub=document.createElement("div");sub.className="item-sub";const showTok=Boolean(tok&&(showAllSavedTokens||revealedTokIds[x.id]));const rfidTxt=hasRfid?(" · RFID: "+(rfid?(showTok?rfid:("••••"+rfid.slice(-4))):"Terdaftar")):"";sub.textContent="@"+(x.username||"-")+(x.telegramUserId?(" · TG: "+x.telegramUserId):"")+(tok?(" · Token: "+(showTok?tok:"••••••")):" · Token lama (tetap bisa login · klik Reset agar tampil permanen)")+rfidTxt;left.appendChild(nm);left.appendChild(sub);const acts=document.createElement("div");acts.className="item-acts";const exp=x.expiresAtMillis>0;const isExp=exp&&x.expiresAtMillis<=Date.now();const stTxt=!x.active?"Nonaktif":(exp?(isExp?"Kedaluwarsa":"Berjangka s.d. "+new Date(x.expiresAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"Guru Tetap");acts.appendChild(mkBadge(stTxt,!x.active||isExp?"b-red":(exp?"b-gold":"b-blue")));if(hasRfid)acts.appendChild(mkBadge("RFID Aktif","b-gold"));if(tok){acts.appendChild(mkBtn(showTok?"Tutup":"Lihat","btn-out btn-sm",()=>{revealedTokIds[x.id]=!revealedTokIds[x.id];renderTeachersList(allTeachersCache);}));acts.appendChild(mkBtn("Salin","btn-sec btn-sm",async()=>{const txt="Portal Guru IFP SMK BKC ("+location.origin+"/guru)\\nNama: "+x.name+"\\nUsername: "+(x.username||"-")+"\\nToken: "+tok+(rfid?("\\nUID RFID: "+rfid):"");try{await navigator.clipboard.writeText(txt);flash("Token "+x.name+" ("+tok+") disalin!");}catch{flash(x.name+" | @"+x.username+" | Token: "+tok);}}));}acts.appendChild(mkBtn(hasRfid?"Ubah RFID":"Tap RFID","btn-out btn-sm",()=>openRfidModal(x)));acts.appendChild(mkBtn("Kartu PDF","btn-ok btn-sm",()=>openCardModal([x])));acts.appendChild(mkBtn("Reset Token","btn-info btn-sm",async()=>{const r=await api("/api/teachers/"+encodeURIComponent(x.id)+"/reset-token",{method:"POST"});if(r&&r.teacher){showCreds([Object.assign({id:x.id},r.teacher)]);flash("Token baru untuk "+r.teacher.name+" tersimpan permanen: "+r.teacher.token);loadAll(false);}}));acts.appendChild(mkBtn("Hapus","btn-out-red btn-sm",async()=>{await api("/api/teachers/"+encodeURIComponent(x.id),{method:"DELETE"});flash("Guru "+x.name+" dihapus");loadAll();}));row.appendChild(left);row.appendChild(acts);trw.appendChild(row);});}',
-  'async function loadAll(isAuto){const [h,d,c,t,s,cfg,tok,pc]=await Promise.all([api("/api/health"),api("/api/devices"),api("/api/classes"),api("/api/teachers"),api("/api/support/messages"),api("/api/settings"),api("/api/totp/current"),api("/api/pairing/code")]);',
+  'async function loadAll(isAuto){const [h,d,c,t,s,cfg,tok,pc,ma]=await Promise.all([api("/api/health"),api("/api/devices"),api("/api/classes"),api("/api/teachers"),api("/api/support/messages"),api("/api/settings"),api("/api/totp/current"),api("/api/pairing/code"),api("/api/managed-apps").catch(()=>({apps:[]}))]);',
   'const activeEl=document.activeElement;',
   'if(h&&typeof h.announcement==="string"&&activeEl!==$("annIn"))$("annIn").value=h.announcement;',
   'if(h){if(h.serverVersion&&$("sideSyncTxt"))$("sideSyncTxt").textContent="v"+h.serverVersion+" · Aktif";serverApkVerCode=Number(h.apkVersionCode||0);const ok=Boolean(h.apkAvailable);const vTag=fmtVerTag(h.apkVersionName,h.apkVersionCode);const verTxt=vTag?(vTag+" · "):"";const mb=h.apkSizeBytes>0?(" · "+(h.apkSizeBytes/1048576).toFixed(2)+" MB"):"";const dt=h.apkUpdatedAtMillis>0?(" · "+new Date(h.apkUpdatedAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"";const statusTxt=ok?(verTxt+"Siap"+mb+dt):"Menunggu Build GitHub";["apkStatusBadge","dashApkBadge"].forEach(id=>{const el=$(id);if(el){el.className="badge "+(ok?"b-blue":"b-neu");el.textContent=statusTxt;}});const vq=h.apkUpdatedAtMillis>0?("?v="+h.apkUpdatedAtMillis):"";document.querySelectorAll("a[href^=\\"/download/apk\\"]").forEach(a=>{a.href="/download/apk"+vq;});const ow=String(h.otaWindowHoursWib||"15-22").replace(/[^0-9-]/g,"")||"15-22";const ghTxt=h.apkGithubRepo?("Auto-sinkron GitHub ("+h.apkGithubRepo+") cek tiap 1 jam (anti-duplikat) · "):"";const otaHint=$("otaHintTxt");if(otaHint)otaHint.textContent=ghTxt+(h.otaAutoUpdateEnabled!==false?("Semua Panel IFP otomatis update saat layar terkunci pada jam "+ow+" WIB, atau langsung via tombol Update Semua Panel."):("Auto-update terjadwal nonaktif. Gunakan tombol Update Semua Panel IFP Sekarang."));} ',
   'if(tok){dashTotpRaw=tok.code||"";dashTotpRem=Number(tok.remainingSeconds||0);renderDashTotp();}',
   'if(pc&&pc.active&&pc.code){pairCodeRaw=String(pc.code);pairExpMs=Number(pc.expiresAtMillis||0);}else{pairCodeRaw="";pairExpMs=0;}renderPairCode();',
   'if(cfg){const tgOk=Boolean(cfg.telegramConfigured);const bTxt=tgOk?(cfg.botUsername?("Aktif: @"+cfg.botUsername):"Token Tersimpan"):"Belum Diatur";const tb=$("tgStatusBadge");tb.textContent=bTxt;tb.className="badge "+(tgOk?"b-blue":"b-neu");const db=$("dashBotBadge");db.textContent="Bot: "+bTxt;db.className="badge "+(tgOk?"b-blue":"b-neu");$("tgTokHint").textContent=tgOk?("Token tersimpan: "+cfg.telegramTokenPreview+(cfg.botUsername?(" (@"+cfg.botUsername+")"):"")+" — kosongkan kolom token jika hanya mengubah Chat ID."):"Status token: belum diisi.";if(!isAuto||(activeEl!==$("setAdminIds")&&activeEl!==$("setOffMin")&&activeEl!==$("setHours")&&activeEl!==$("setOtaHours"))){$("setAdminIds").value=cfg.adminChatIds||"";$("setOffAlert").checked=Boolean(cfg.offlineAlertEnabled);$("setOffMin").value=String(cfg.offlineAlertMinutes||2);$("setHours").value=cfg.schoolHoursWib||"06-17";$("setOtaAuto").checked=cfg.otaAutoUpdateEnabled!==false;$("setOtaHours").value=cfg.otaWindowHoursWib||"15-22";}}',
-  'const devs=d.devices||[],clss=c.classes||[],ts=t.teachers||[],msgs=s.messages||[];allTeachersCache=ts;',
+  'const devs=d.devices||[],clss=c.classes||[],ts=t.teachers||[],msgs=s.messages||[],mApps=(ma&&ma.apps)||[];allTeachersCache=ts;',
   '$("kPanels").textContent=devs.length;$("kOpen").textContent=devs.filter(x=>!x.locked).length;$("kClasses").textContent=clss.length;$("kTeachers").textContent=ts.filter(x=>x.active).length;',
   '$("clsCountHdr").textContent="Daftar Kelas ("+clss.length+")";$("tCountHdr").textContent="Guru Terdaftar ("+ts.length+")";',
   '$("liveSyncPill").textContent="● Sync "+new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit",second:"2-digit"});',
   'renderPanelList($("dashRows"),devs,false);renderPanelList($("devRows"),devs,true);',
+  'function renderManagedApps(apps,devsList,clsList){const sel=$("mAppTargetSel");if(sel&&document.activeElement!==sel){const prev=sel.value||"ALL";sel.textContent="";const o0=document.createElement("option");o0.value="ALL";o0.textContent="Target: Semua Panel IFP";sel.appendChild(o0);const seen=new Set();devsList.forEach(dv=>{seen.add(dv.deviceId);const op=document.createElement("option");op.value=dv.deviceId;op.textContent="Khusus: "+(dv.roomName||dv.deviceId);sel.appendChild(op);});clsList.forEach(cl=>{if(!seen.has(cl.id)){const op=document.createElement("option");op.value=cl.id;op.textContent="Khusus: "+cl.name;sel.appendChild(op);}});sel.value=Array.from(sel.options).some(o=>o.value===prev)?prev:"ALL";}const badge=$("mAppCountBadge");if(badge)badge.textContent=apps.length+" Aplikasi";const box=$("mAppRows");if(!box)return;box.textContent="";if(!apps.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada APK tambahan sekolah yang diunggah. Unggah file .apk di atas agar semua panel IFP Device Owner otomatis memasangnya lewat Wi-Fi.";box.appendChild(p);return;}apps.forEach(a=>{const row=document.createElement("div");row.className="list-item";const lf=document.createElement("div");const tt=document.createElement("div");tt.className="item-title";tt.textContent=a.name+(a.versionName?(" v"+a.versionName):"");const mb=(Number(a.sizeBytes||0)/1048576).toFixed(1)+" MB";const tgt=a.targetScope==="SELECTED"?("Khusus "+(a.targetDeviceIds||[]).join(", ")):"Semua Panel IFP";const pkgTxt=a.packageName?(" · "+a.packageName):"";const sb=document.createElement("div");sb.className="item-sub";sb.textContent=mb+pkgTxt+" · "+tgt+" · "+Number(a.installedCount||0)+"/"+Number(a.targetPanelsCount||0)+" IFP terpasang";lf.appendChild(tt);lf.appendChild(sb);if(a.failedCount>0&&Array.isArray(a.panelStates)){const fails=a.panelStates.filter(p=>p.status==="FAILED");if(fails.length){const fe=document.createElement("div");fe.className="muted";fe.style.color="var(--red)";fe.style.marginTop="2px";fe.textContent="Gagal di: "+fails.map(f=>f.roomName+(f.message?(" ("+f.message+")"):"")).join(", ");lf.appendChild(fe);}}const ac=document.createElement("div");ac.className="item-acts";ac.appendChild(mkBadge(a.enabled?"Aktif · Auto-Install":"Dijeda",a.enabled?"b-blue":"b-neu"));if(a.targetPanelsCount>0)ac.appendChild(mkBadge(a.installedCount+"/"+a.targetPanelsCount+" Terpasang",a.installedCount>=a.targetPanelsCount?"b-gold":(a.failedCount>0?"b-red":"b-neu")));ac.appendChild(mkBtn(a.enabled?"Jeda":"Aktifkan","btn-out btn-sm",async()=>{await api("/api/managed-apps/"+encodeURIComponent(a.id),{method:"PATCH",body:JSON.stringify({enabled:!a.enabled})});flash((!a.enabled?"Distribusi diaktifkan kembali: ":"Distribusi dijeda: ")+a.name);loadAll(false);}));ac.appendChild(mkBtn("Hapus","btn-out-red btn-sm",async()=>{await api("/api/managed-apps/"+encodeURIComponent(a.id),{method:"DELETE"});flash("APK sekolah "+a.name+" dihapus dari daftar distribusi.");loadAll(false);}));row.appendChild(lf);row.appendChild(ac);box.appendChild(row);});}renderManagedApps(mApps,devs,clss);',
   'function renderOutdatedPanels(devs,h){const srvVc=Number((h&&h.apkVersionCode)||0);const srvTag=fmtVerTag(h&&h.apkVersionName,srvVc)||"APK Server";const outdated=srvVc>0?devs.filter(x=>Number(x.appVersionCode||0)<srvVc):[];const dashBox=$("dashOutdatedBox"),rows=$("apkOutdatedRows"),hdr=$("apkOutdatedHdr"),badge=$("apkOutdatedBadge");if(dashBox){dashBox.textContent="";if(!srvVc||!devs.length){dashBox.classList.add("hide");}else if(outdated.length>0){dashBox.className="msg";dashBox.style.marginBottom="10px";const title=document.createElement("div");title.style.fontWeight="800";title.style.marginBottom="4px";title.textContent="Panel IFP Belum Update ("+outdated.length+" dari "+devs.length+" panel · target "+srvTag+"):";const names=document.createElement("div");names.style.marginBottom="8px";names.textContent=outdated.map(x=>(x.roomName||x.deviceId)+" ("+(fmtVerTag(x.appVersionName,x.appVersionCode)||"versi lama")+(x.online?"":" · Offline")+")").join(" · ");const actRow=document.createElement("div");actRow.className="row";actRow.style.margin="0";actRow.appendChild(mkBtn("Kirim Perintah Update ke "+outdated.length+" Panel","btn-ok btn-sm",()=>{$("otaTriggerAllBtn").click();}));dashBox.appendChild(title);dashBox.appendChild(names);dashBox.appendChild(actRow);}else{dashBox.className="msg msg-blue";dashBox.style.marginBottom="10px";dashBox.textContent="Semua "+devs.length+" panel IFP sudah memakai APK terbaru ("+srvTag+").";}}if(rows){rows.textContent="";if(hdr)hdr.textContent="Status Update APK per Panel IFP ("+outdated.length+" belum update dari "+devs.length+")";if(badge){badge.className="badge "+(outdated.length>0?"b-red":(devs.length?"b-blue":"b-neu"));badge.textContent=outdated.length>0?(outdated.length+" Panel Belum Update"):(devs.length?"Semua Terbaru":"Belum Ada Panel");}if(!devs.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada panel IFP yang melapor ke server.";rows.appendChild(p);}else if(!srvVc){const p=document.createElement("div");p.className="muted";p.textContent="APK belum tersedia di server. Klik Tarik APK Terbaru dari GitHub terlebih dahulu.";rows.appendChild(p);}else if(!outdated.length){const p=document.createElement("div");p.className="msg msg-blue";p.style.marginBottom="0";p.textContent="Semua "+devs.length+" panel IFP sudah menggunakan versi terbaru ("+srvTag+").";rows.appendChild(p);}else{outdated.forEach(x=>{const r=document.createElement("div");r.className="list-item";const lf=document.createElement("div");const tt=document.createElement("div");tt.className="item-title";tt.textContent=x.roomName||x.deviceId;const sb=document.createElement("div");sb.className="item-sub";sb.textContent=x.deviceId+" · Terpasang: "+(fmtVerTag(x.appVersionName,x.appVersionCode)||"Belum lapor versi")+" → Target: "+srvTag;lf.appendChild(tt);lf.appendChild(sb);const ac=document.createElement("div");ac.className="item-acts";ac.appendChild(mkBadge("Belum Update","b-red"));ac.appendChild(mkBadge(x.online?"Online":"Offline",x.online?"b-blue":"b-neu"));ac.appendChild(mkBtn("Update Sekarang","btn-ok btn-sm",async()=>{await api("/api/ota/trigger",{method:"POST",body:JSON.stringify({deviceId:x.deviceId})});flash("Perintah update OTA dikirim ke "+(x.roomName||x.deviceId)+" (otomatis jalan saat layar terkunci).");loadAll(false);}));r.appendChild(lf);r.appendChild(ac);rows.appendChild(r);});}}}renderOutdatedPanels(devs,h);',
   'const cr=$("clsRows");cr.textContent="";if(!clss.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada data kelas. Tambahkan kelas di form atas atau impor file Excel (.xlsx/.csv).";cr.appendChild(p);}else{clss.forEach(x=>{const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const nm=document.createElement("div");nm.className="item-title";nm.textContent=x.name;const idEl=document.createElement("div");idEl.className="item-sub";idEl.textContent=x.id;left.appendChild(nm);left.appendChild(idEl);const acts=document.createElement("div");acts.className="item-acts";acts.appendChild(mkBtn("Hapus","btn-out-red btn-sm",async()=>{await api("/api/classes/"+encodeURIComponent(x.id),{method:"DELETE"});flash("Kelas "+x.name+" dihapus (otomatis sinkron ke APK)");loadAll();}));row.appendChild(left);row.appendChild(acts);cr.appendChild(row);});}',
   'renderTeachersList(ts);',
@@ -2196,6 +2303,12 @@ const ADMIN_HTML = [
   '$("copyApkTabBtn").onclick=()=>$("copyApkBtn").click();',
   '$("copyCredsBtn").onclick=async()=>{if(!lastCredText)return;try{await navigator.clipboard.writeText(lastCredText);flash("Daftar akun guru berhasil disalin! Siap ditempel ke WhatsApp.");}catch{flash("Salin manual teks dari kotak kuning di atas.");}};',
   '$("downloadBackupBtn").onclick=async()=>{try{const r=await fetch("/api/backup",{credentials:"same-origin",headers:adminHeaders()});const blob=await r.blob();const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="backup-ifp-bkc.json";a.click();flash("File cadangan data berhasil diunduh");}catch(e){flash("Gagal mengunduh cadangan");}};',
+  'async function downloadAdminFile(url,fname,okMsg){try{const r=await fetch(url,{credentials:"same-origin",headers:adminHeaders()});if(!r.ok)throw new Error("HTTP "+r.status);const blob=await r.blob();const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=fname;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);flash(okMsg);}catch(e){flash("Gagal mengunduh "+fname+": "+e.message);}}',
+  '$("dlKioskBatBtn").onclick=()=>downloadAdminFile("/api/kiosk/installer.bat","PASANG_KIOSK_IFP.bat","PASANG_KIOSK_IFP.bat (Mode Batch 1-Wi-Fi + apk_tambahan) berhasil diunduh!");',
+  '$("dlKioskShBtn").onclick=()=>downloadAdminFile("/api/kiosk/installer.sh","PASANG_KIOSK_IFP.sh","PASANG_KIOSK_IFP.sh (Mode Batch 1-Wi-Fi + apk_tambahan) berhasil diunduh!");',
+  '$("dlKioskCsvBtn").onclick=()=>downloadAdminFile("/api/kiosk/daftar-ifp.csv","daftar_ifp.csv","Template daftar_ifp.csv berhasil diunduh! Isi IP Hisense tiap kelas lalu jalankan Mode Batch 1-Wi-Fi.");',
+  '$("copyBugjaegerBtn").onclick=async()=>{try{const rm=$("kioskRoomIn").value.trim()||"X Farmasi 1";const r=await api("/api/kiosk/bugjaeger?room="+encodeURIComponent(rm));const cmd=String(r.command||"");if(!cmd)throw new Error("Perintah kosong");try{await navigator.clipboard.writeText(cmd);flash("Perintah Bugjaeger 1-baris disalin untuk kelas "+rm+"! Tempel di tab Command Bugjaeger.");}catch{flash(cmd);}}catch(e){flash("Gagal membuat perintah Bugjaeger: "+e.message);}};',
+  '$("uploadMAppBtn").onclick=()=>{const f=$("mAppFileIn").files&&$("mAppFileIn").files[0];if(!f){flash("Pilih file .apk aplikasi sekolah terlebih dahulu.");return;}const nm=$("mAppNameIn").value.trim()||f.name.replace(/\\.apk$/i,"");const tgt=$("mAppTargetSel").value||"ALL";const btn=$("uploadMAppBtn"),prog=$("mAppUploadProg");btn.disabled=true;btn.textContent="Mengunggah...";prog.classList.remove("hide");prog.textContent="Mengunggah "+f.name+" (0%)...";const qs="?name="+encodeURIComponent(nm)+"&targetScope="+encodeURIComponent(tgt==="ALL"?"ALL":"SELECTED")+(tgt!=="ALL"?("&targetDeviceIds="+encodeURIComponent(tgt)):"");const xhr=new XMLHttpRequest();xhr.open("POST","/api/managed-apps/upload"+qs,true);xhr.withCredentials=true;const hdrs=adminHeaders("application/octet-stream");Object.keys(hdrs).forEach(k=>xhr.setRequestHeader(k,hdrs[k]));xhr.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.min(99,Math.round(e.loaded*100/e.total));prog.textContent="Mengunggah "+f.name+" ("+p+"% · "+(e.loaded/1048576).toFixed(1)+"/"+(e.total/1048576).toFixed(1)+" MB)...";}};xhr.onload=()=>{btn.disabled=false;btn.textContent="Unggah & Sebarkan ke IFP";prog.classList.add("hide");let d={};try{d=JSON.parse(xhr.responseText||"{}");}catch{}if(xhr.status>=200&&xhr.status<300&&d.ok){$("mAppFileIn").value="";$("mAppNameIn").value="";flash("APK "+(d.app&&d.app.name||nm)+" siap disebarkan! Semua panel IFP Device Owner akan otomatis Silent-Install lewat Wi-Fi.");loadAll(false);}else{flash("Gagal mengunggah APK sekolah: "+(d.error||("HTTP "+xhr.status)));}};xhr.onerror=()=>{btn.disabled=false;btn.textContent="Unggah & Sebarkan ke IFP";prog.classList.add("hide");flash("Koneksi terputus saat mengunggah APK sekolah.");};xhr.send(f);};',
   '$("restoreBackupBtn").onclick=async()=>{const f=$("restoreBackupFile").files&&$("restoreBackupFile").files[0];if(!f){flash("Pilih file backup-ifp-bkc.json terlebih dahulu");return;}const btn=$("restoreBackupBtn");btn.disabled=true;btn.textContent="Memulihkan...";try{const txt=await f.text();JSON.parse(txt);const r=await api("/api/restore",{method:"POST",body:txt});$("restoreBackupFile").value="";flash("Berhasil memulihkan "+r.teachersCount+" guru & "+r.classesCount+" kelas dari file backup! Otomatis tersinkron ke semua APK.");await loadAll(false);}catch(e){flash("Gagal memulihkan backup: "+e.message);}finally{btn.disabled=false;btn.textContent="Pulihkan Backup (.json)";}};',
   '$("saveTgBtn").onclick=async()=>{try{const telegramBotToken=$("setTgTok").value.trim();const adminChatIds=$("setAdminIds").value.trim();const payload={adminChatIds};if(telegramBotToken)payload.telegramBotToken=telegramBotToken;const r=await api("/api/settings",{method:"POST",body:JSON.stringify(payload)});$("setTgTok").value="";flash(r.botUsername?("Bot Telegram aktif: @"+r.botUsername+"! Coba tekan Tes Kirim Telegram."):(r.telegramError?("Tersimpan, tetapi cek token: "+r.telegramError):"Pengaturan Bot Telegram tersimpan."));loadAll(false);}catch(e){flash("Gagal menyimpan Bot Telegram: "+e.message);}};',
   '$("clearTgBtn").onclick=async()=>{try{await api("/api/settings",{method:"POST",body:JSON.stringify({clearTelegramToken:true})});$("setTgTok").value="";flash("Token Bot Telegram dihapus / dinonaktifkan.");loadAll(false);}catch(e){flash("Gagal menonaktifkan Bot: "+e.message);}};',
@@ -2863,6 +2976,558 @@ const httpServer = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="backup-ifp-bkc.json"' });
     const safeState = Object.assign({}, state, { settings: Object.assign({}, state.settings, { telegramBotToken: '' }) });
     return res.end(JSON.stringify(safeState, null, 2));
+  }
+  if (req.method === 'GET' && (cleanPath === '/api/kiosk/installer.bat' || cleanPath === '/api/kiosk/installer.sh' || cleanPath === '/api/kiosk/bugjaeger' || cleanPath === '/api/kiosk/daftar-ifp.csv')) {
+    const publicBase = PUBLIC_ADMIN_URL.replace(/\/admin\/?$/i, '') || 'https://ifp.adminbkc.web.id';
+    const lanBase = 'http://192.168.30.2:' + PORT;
+    const pkg = 'com.aistudio.ifpguard.vxrkmt';
+    const receiver = pkg + '/com.example.kiosk.IfpDeviceAdminReceiver';
+    const mainAct = pkg + '/com.example.MainActivity';
+    const safeTok = String(API_TOKEN || '').replace(/[\r\n"&|<>^`$;]/g, '');
+
+    if (cleanPath === '/api/kiosk/daftar-ifp.csv') {
+      const clsList = (Array.isArray(state.classes) && state.classes.length)
+        ? state.classes.map(sanitizeClassRecord).filter(Boolean)
+        : [{ id: 'X-FARMASI-1', name: 'X Farmasi 1' }, { id: 'X-FARMASI-2', name: 'X Farmasi 2' }, { id: 'XI-PERAWAT-1', name: 'XI Perawat 1' }];
+      const csvLines = [
+        '# Daftar IFP untuk Pemasangan Massal 1-Wi-Fi (Hisense 75WM61FE)',
+        '# Format tiap baris: IP_HISENSE,NAMA_KELAS (port default :5555 jika tidak ditulis)',
+        '# Contoh: 192.168.30.101,X Farmasi 1   atau   192.168.30.101:38421,X Farmasi 1',
+        '# Baris yang diawali tanda # akan dilewati otomatis oleh installer.'
+      ];
+      clsList.forEach((c, idx) => {
+        csvLines.push('192.168.30.' + (101 + idx) + ',' + String(c.name || 'X Farmasi 1').replace(/[\r\n,]/g, ' '));
+      });
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="daftar_ifp.csv"',
+        'Cache-Control': 'no-store'
+      });
+      return res.end(csvLines.join('\r\n') + '\r\n');
+    }
+
+    if (cleanPath === '/api/kiosk/bugjaeger') {
+      const roomRaw = String(url.searchParams.get('room') || 'X Farmasi 1').replace(/[\r\n"'`$;\\]/g, '').trim().slice(0, 48) || 'X Farmasi 1';
+      const cmd =
+        'dpm set-device-owner ' + receiver +
+        ' && appops set ' + pkg + ' REQUEST_INSTALL_PACKAGES allow' +
+        ' && dumpsys deviceidle whitelist +' + pkg +
+        ' && pm grant ' + pkg + ' android.permission.CAMERA' +
+        ' && am start -n ' + mainAct +
+        ' -a com.example.action.ZERO_TOUCH_PROVISION' +
+        ' --es server_url "' + publicBase + '"' +
+        ' --es api_token "' + safeTok + '"' +
+        ' --es room_name "' + roomRaw + '"';
+      return send(res, 200, { ok: true, roomName: roomRaw, command: cmd });
+    }
+
+    if (cleanPath === '/api/kiosk/installer.bat') {
+      const batLines = [
+        '@echo off',
+        'setlocal EnableDelayedExpansion',
+        'title PASANG MASSAL KIOSK 1-WIFI - IFP SMK BKC CIAWI (Hisense 75WM61FE)',
+        'cd /d "%~dp0"',
+        '',
+        'set "SERVER_URL=' + publicBase + '"',
+        'set "LAN_URL=' + lanBase + '"',
+        'set "API_TOKEN=' + safeTok + '"',
+        'set "APP_PKG=' + pkg + '"',
+        'set "ADMIN_RECEIVER=' + receiver + '"',
+        'set "MAIN_ACTIVITY=' + mainAct + '"',
+        '',
+        'if not exist "%~dp0apk_tambahan" mkdir "%~dp0apk_tambahan" >nul 2>&1',
+        '',
+        'echo =======================================================================',
+        'echo   INSTALLER MASSAL KIOSK 1-WIFI ZERO-TOUCH - IFP SMK BKC CIAWI',
+        'echo   Target: Hisense 75WM61FE (Android 13) + Auto-Install apk_tambahan\\',
+        'echo =======================================================================',
+        'echo.',
+        '',
+        'REM --- 1. Cari adb.exe lokal atau unduh otomatis Platform-Tools ---',
+        'set "ADB_BIN="',
+        'if exist "%~dp0adb.exe" set "ADB_BIN=%~dp0adb.exe"',
+        'if not defined ADB_BIN if exist "%~dp0platform-tools\\adb.exe" set "ADB_BIN=%~dp0platform-tools\\adb.exe"',
+        'if not defined ADB_BIN (',
+        '  for /f "delims=" %%A in (\'where adb 2^>nul\') do if not defined ADB_BIN set "ADB_BIN=%%A"',
+        ')',
+        'if not defined ADB_BIN (',
+        '  echo [INFO] adb.exe belum ditemukan. Mengunduh Google Platform-Tools otomatis...',
+        '  powershell -NoProfile -ExecutionPolicy Bypass -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri \'https://dl.google.com/android/repository/platform-tools-latest-windows.zip\' -OutFile \'%~dp0pt.zip\'; Expand-Archive -Force \'%~dp0pt.zip\' \'%~dp0\'; Remove-Item -Force \'%~dp0pt.zip\' } catch { exit 1 }"',
+        '  if exist "%~dp0platform-tools\\adb.exe" set "ADB_BIN=%~dp0platform-tools\\adb.exe"',
+        ')',
+        'if not defined ADB_BIN (',
+        '  echo [GAGAL] Tidak bisa menemukan/mengunduh adb.exe. Pastikan internet aktif atau salin folder platform-tools ke sini.',
+        '  pause',
+        '  exit /b 1',
+        ')',
+        'echo [OK] ADB siap: !ADB_BIN!',
+        '',
+        'REM --- 2. Cari APK utama lokal atau unduh otomatis dari CasaOS ---',
+        'set "APK_FILE="',
+        'if exist "%~dp0IFP-SMK-BKC-Ciawi.apk" set "APK_FILE=%~dp0IFP-SMK-BKC-Ciawi.apk"',
+        'if not defined APK_FILE (',
+        '  for %%F in ("%~dp0*.apk") do if not defined APK_FILE set "APK_FILE=%%~fF"',
+        ')',
+        'if not defined APK_FILE (',
+        '  echo [INFO] Mengunduh APK terbaru IFP SMK BKC Ciawi dari Server CasaOS...',
+        '  powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri \'!LAN_URL!/download/apk\' -OutFile \'%~dp0IFP-SMK-BKC-Ciawi.apk\' } catch { try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri \'!SERVER_URL!/download/apk\' -OutFile \'%~dp0IFP-SMK-BKC-Ciawi.apk\' } catch { exit 1 } }"',
+        '  if exist "%~dp0IFP-SMK-BKC-Ciawi.apk" set "APK_FILE=%~dp0IFP-SMK-BKC-Ciawi.apk"',
+        ')',
+        'if not defined APK_FILE (',
+        '  echo [GAGAL] File APK utama tidak ditemukan dan gagal diunduh dari server.',
+        '  pause',
+        '  exit /b 1',
+        ')',
+        'echo [OK] APK Utama: !APK_FILE!',
+        'set "EXTRA_CNT=0"',
+        'for %%E in ("%~dp0apk_tambahan\\*.apk") do set /a EXTRA_CNT+=1',
+        'echo [OK] APK Tambahan di folder apk_tambahan\\: !EXTRA_CNT! file',
+        'echo.',
+        '',
+        'REM --- 3. Pilih Mode Pemasangan ---',
+        'echo Pilih mode pemasangan:',
+        'echo   [1] BATCH MASSAL 1-Wi-Fi (baca daftar IP ^& Kelas dari daftar_ifp.csv)',
+        'echo   [2] 1 Unit via Android 13 Wireless Debugging (Pairing Code 6 digit)',
+        'echo   [3] 1 Unit via Wi-Fi / LAN Network ADB (IP:5555 langsung)',
+        'echo   [4] 1 Unit via Kabel USB (colok langsung ke port USB/Touch Hisense)',
+        'set "CONN_MODE=1"',
+        'set /p "CONN_MODE=Pilih [1/2/3/4] (Enter = 1 Batch 1-Wi-Fi): "',
+        '',
+        'set "ADMIN_PIN="',
+        'set /p "ADMIN_PIN=PIN Admin baru minimal 4 angka (kosongkan/Enter jika pakai default): "',
+        'set "ADMIN_PIN=!ADMIN_PIN:"=!"',
+        '',
+        'if "!CONN_MODE!"=="1" goto mode_batch',
+        'if "!CONN_MODE!"=="2" goto mode_wireless_pair',
+        'if "!CONN_MODE!"=="3" goto mode_wifi_direct',
+        'goto mode_usb',
+        '',
+        ':mode_batch',
+        'if not exist "%~dp0daftar_ifp.csv" (',
+        '  echo # Format: IP_HISENSE,NAMA_KELAS > "%~dp0daftar_ifp.csv"',
+        '  echo 192.168.30.101,X Farmasi 1 >> "%~dp0daftar_ifp.csv"',
+        '  echo 192.168.30.102,X Farmasi 2 >> "%~dp0daftar_ifp.csv"',
+        '  echo [INFO] File daftar_ifp.csv baru saja dibuat otomatis. Edit dulu isi IP ^& Nama Kelas lalu jalankan ulang script ini.',
+        '  echo        Atau unduh daftar_ifp.csv yang sudah terisi semua kelas dari Web Admin CasaOS.',
+        '  pause',
+        '  exit /b 0',
+        ')',
+        'set "OK_TOTAL=0"',
+        'set "FAIL_TOTAL=0"',
+        'echo.',
+        'echo [BATCH] Memulai pemasangan massal dari daftar_ifp.csv ...',
+        'for /f "usebackq tokens=1,2 delims=," %%A in ("%~dp0daftar_ifp.csv") do (',
+        '  set "RAW_IP=%%A"',
+        '  set "RAW_ROOM=%%B"',
+        '  if not "!RAW_IP!"=="" if not "!RAW_IP:~0,1!"=="#" (',
+        '    set "TARGET_IP=!RAW_IP: =!"',
+        '    if "!TARGET_IP::=!"=="!TARGET_IP!" set "TARGET_IP=!TARGET_IP!:5555"',
+        '    if "!RAW_ROOM!"=="" set "RAW_ROOM=X Farmasi 1"',
+        '    echo.',
+        '    echo -----------------------------------------------------------------------',
+        '    echo [PANEL] !RAW_ROOM!  ^|  !TARGET_IP!',
+        '    echo -----------------------------------------------------------------------',
+        '    "!ADB_BIN!" connect !TARGET_IP!',
+        '    call :install_one_device "!TARGET_IP!" "!RAW_ROOM!"',
+        '    if errorlevel 1 (set /a FAIL_TOTAL+=1) else (set /a OK_TOTAL+=1)',
+        '  )',
+        ')',
+        'echo.',
+        'echo =======================================================================',
+        'echo   BATCH MASSAL SELESAI! Berhasil: !OK_TOTAL! panel  ^|  Gagal: !FAIL_TOTAL! panel',
+        'echo =======================================================================',
+        'pause',
+        'endlocal',
+        'exit /b 0',
+        '',
+        ':mode_wireless_pair',
+        'echo.',
+        'echo Di Hisense: buka Developer Options ^> Wireless Debugging ^> Pair device with pairing code.',
+        'set "PAIR_ADDR="',
+        'set /p "PAIR_ADDR=Masukkan IP:Port Pairing (contoh 192.168.30.50:37421): "',
+        'set "PAIR_CODE="',
+        'set /p "PAIR_CODE=Masukkan 6 digit Kode Pairing Wi-Fi: "',
+        'if not "!PAIR_ADDR!"=="" if not "!PAIR_CODE!"=="" (',
+        '  "!ADB_BIN!" pair !PAIR_ADDR! !PAIR_CODE!',
+        ')',
+        'set "IFP_IP="',
+        'set /p "IFP_IP=Masukkan IP:Port Koneksi di layar Wireless Debugging (contoh 192.168.30.50:41235): "',
+        'if "!IFP_IP!"=="" (echo [GAGAL] IP:Port koneksi kosong. & pause & exit /b 1)',
+        'if "!IFP_IP::=!"=="!IFP_IP!" set "IFP_IP=!IFP_IP!:5555"',
+        '"!ADB_BIN!" connect !IFP_IP!',
+        'set "ROOM_NAME="',
+        'set /p "ROOM_NAME=Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): "',
+        'if "!ROOM_NAME!"=="" set "ROOM_NAME=X Farmasi 1"',
+        'call :install_one_device "!IFP_IP!" "!ROOM_NAME!"',
+        'pause',
+        'endlocal',
+        'exit /b 0',
+        '',
+        ':mode_wifi_direct',
+        'set "IFP_IP="',
+        'set /p "IFP_IP=Masukkan IP Hisense (contoh 192.168.30.50 atau 192.168.30.50:5555): "',
+        'if "!IFP_IP!"=="" (echo [GAGAL] IP Hisense kosong. & pause & exit /b 1)',
+        'if "!IFP_IP::=!"=="!IFP_IP!" set "IFP_IP=!IFP_IP!:5555"',
+        '"!ADB_BIN!" connect !IFP_IP!',
+        '"!ADB_BIN!" devices',
+        'echo Jika status "unauthorized", ketuk IZINKAN di layar Hisense lalu tekan Enter.',
+        'pause',
+        'set "ROOM_NAME="',
+        'set /p "ROOM_NAME=Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): "',
+        'if "!ROOM_NAME!"=="" set "ROOM_NAME=X Farmasi 1"',
+        'call :install_one_device "!IFP_IP!" "!ROOM_NAME!"',
+        'pause',
+        'endlocal',
+        'exit /b 0',
+        '',
+        ':mode_usb',
+        '"!ADB_BIN!" devices',
+        'echo Jika status "unauthorized", ketuk IZINKAN / ALLOW USB DEBUGGING di layar Hisense lalu tekan Enter.',
+        'pause',
+        'set "ROOM_NAME="',
+        'set /p "ROOM_NAME=Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): "',
+        'if "!ROOM_NAME!"=="" set "ROOM_NAME=X Farmasi 1"',
+        'call :install_one_device "" "!ROOM_NAME!"',
+        'pause',
+        'endlocal',
+        'exit /b 0',
+        '',
+        ':install_one_device',
+        'set "DEV_SERIAL=%~1"',
+        'set "DEV_ROOM=%~2"',
+        'set "DEV_ROOM=!DEV_ROOM:"=!"',
+        'if "!DEV_SERIAL!"=="" (set "ADB_OPT=") else (set "ADB_OPT=-s !DEV_SERIAL!")',
+        'echo [1/5] Menginstal APK Utama IFP SMK BKC Ciawi...',
+        '"!ADB_BIN!" !ADB_OPT! install -r -g "!APK_FILE!"',
+        'if errorlevel 1 (',
+        '  echo [GAGAL] Instalasi APK utama gagal pada !DEV_ROOM! (!DEV_SERIAL!).',
+        '  exit /b 1',
+        ')',
+        'echo [2/5] Memeriksa ^& menginstal APK tambahan di folder apk_tambahan\\ ...',
+        'for %%E in ("%~dp0apk_tambahan\\*.apk") do (',
+        '  echo       + Menginstal %%~nxE ...',
+        '  "!ADB_BIN!" !ADB_OPT! install -r -g "%%~fE"',
+        ')',
+        'echo [3/5] Memberi izin kamera, notifikasi, Silent-Install OTA, dan anti-tidur...',
+        '"!ADB_BIN!" !ADB_OPT! shell pm grant !APP_PKG! android.permission.CAMERA >nul 2>&1',
+        '"!ADB_BIN!" !ADB_OPT! shell pm grant !APP_PKG! android.permission.POST_NOTIFICATIONS >nul 2>&1',
+        '"!ADB_BIN!" !ADB_OPT! shell appops set !APP_PKG! REQUEST_INSTALL_PACKAGES allow >nul 2>&1',
+        '"!ADB_BIN!" !ADB_OPT! shell dumpsys deviceidle whitelist +!APP_PKG! >nul 2>&1',
+        'echo [4/5] Mengaktifkan Device Owner (Kiosk Anti-Oprek Android 13)...',
+        '"!ADB_BIN!" !ADB_OPT! shell dpm set-device-owner !ADMIN_RECEIVER!',
+        'if errorlevel 1 (',
+        '  echo [PERINGATAN] Device Owner belum terpasang (mungkin sudah aktif sebelumnya atau masih ada akun Google login).',
+        ') else (',
+        '  echo [OK] Device Owner AKTIF! Silent-Install APK Sekolah ^& Proteksi Penuh siap.',
+        ')',
+        'echo [5/5] Mengirim konfigurasi Zero-Touch untuk kelas "!DEV_ROOM!"...',
+        'if "!ADMIN_PIN!"=="" (',
+        '  "!ADB_BIN!" !ADB_OPT! shell am start -n !MAIN_ACTIVITY! -a com.example.action.ZERO_TOUCH_PROVISION --es server_url "!SERVER_URL!" --es api_token "!API_TOKEN!" --es room_name "\\"!DEV_ROOM!\\""',
+        ') else (',
+        '  "!ADB_BIN!" !ADB_OPT! shell am start -n !MAIN_ACTIVITY! -a com.example.action.ZERO_TOUCH_PROVISION --es server_url "!SERVER_URL!" --es api_token "!API_TOKEN!" --es room_name "\\"!DEV_ROOM!\\"" --es admin_pin "!ADMIN_PIN!"',
+        ')',
+        'echo [OK] SELESAI untuk kelas "!DEV_ROOM!"!',
+        'exit /b 0'
+      ];
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': 'attachment; filename="PASANG_KIOSK_IFP.bat"',
+        'Cache-Control': 'no-store'
+      });
+      return res.end(batLines.join('\r\n') + '\r\n');
+    }
+
+    const shLines = [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      'cd "$(dirname "$0")"',
+      '',
+      'SERVER_URL=' + JSON.stringify(publicBase),
+      'LAN_URL=' + JSON.stringify(lanBase),
+      'API_TOKEN=' + JSON.stringify(safeTok),
+      'APP_PKG=' + JSON.stringify(pkg),
+      'ADMIN_RECEIVER=' + JSON.stringify(receiver),
+      'MAIN_ACTIVITY=' + JSON.stringify(mainAct),
+      'mkdir -p "./apk_tambahan"',
+      '',
+      'echo "======================================================================="',
+      'echo "  INSTALLER MASSAL KIOSK 1-WIFI ZERO-TOUCH - IFP SMK BKC CIAWI"',
+      'echo "  Target: Hisense 75WM61FE (Android 13) + Auto-Install apk_tambahan/"',
+      'echo "======================================================================="',
+      '',
+      'if ! command -v adb >/dev/null 2>&1; then',
+      '  echo "[GAGAL] Perintah adb belum terpasang. Pasang android-tools-adb / platform-tools terlebih dahulu."',
+      '  exit 1',
+      'fi',
+      '',
+      'APK_FILE=""',
+      'if [ -f "./IFP-SMK-BKC-Ciawi.apk" ]; then APK_FILE="./IFP-SMK-BKC-Ciawi.apk"; fi',
+      'if [ -z "$APK_FILE" ]; then',
+      '  FIRST_APK=$(ls -1 ./*.apk 2>/dev/null | head -n 1 || true)',
+      '  if [ -n "$FIRST_APK" ]; then APK_FILE="$FIRST_APK"; fi',
+      'fi',
+      'if [ -z "$APK_FILE" ]; then',
+      '  echo "[INFO] Mengunduh APK terbaru dari CasaOS..."',
+      '  if curl -fsSL --connect-timeout 8 "${LAN_URL}/download/apk" -o "./IFP-SMK-BKC-Ciawi.apk"; then',
+      '    APK_FILE="./IFP-SMK-BKC-Ciawi.apk"',
+      '  elif curl -fsSL "${SERVER_URL}/download/apk" -o "./IFP-SMK-BKC-Ciawi.apk"; then',
+      '    APK_FILE="./IFP-SMK-BKC-Ciawi.apk"',
+      '  else',
+      '    echo "[GAGAL] Gagal mengunduh APK dari server."',
+      '    exit 1',
+      '  fi',
+      'fi',
+      'echo "[OK] APK Utama: $APK_FILE"',
+      '',
+      'install_one_device() {',
+      '  local SERIAL="$1"',
+      '  local ROOM="$2"',
+      '  local PIN="$3"',
+      '  local ADB_ARGS=()',
+      '  if [ -n "$SERIAL" ]; then ADB_ARGS=(-s "$SERIAL"); fi',
+      '  echo "[1/5] Menginstal APK utama ke ${ROOM}..."',
+      '  adb "${ADB_ARGS[@]}" install -r -g "$APK_FILE"',
+      '  echo "[2/5] Memeriksa & menginstal APK tambahan di ./apk_tambahan/ ..."',
+      '  shopt -s nullglob',
+      '  for EXTRA_APK in ./apk_tambahan/*.apk; do',
+      '    echo "      + Menginstal $(basename "$EXTRA_APK") ..."',
+      '    adb "${ADB_ARGS[@]}" install -r -g "$EXTRA_APK" || echo "      [WARN] Gagal install $(basename "$EXTRA_APK")"',
+      '  done',
+      '  shopt -u nullglob',
+      '  echo "[3/5] Memberi izin kamera, notifikasi, Silent-Install OTA, dan anti-tidur..."',
+      '  adb "${ADB_ARGS[@]}" shell pm grant "$APP_PKG" android.permission.CAMERA >/dev/null 2>&1 || true',
+      '  adb "${ADB_ARGS[@]}" shell pm grant "$APP_PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true',
+      '  adb "${ADB_ARGS[@]}" shell appops set "$APP_PKG" REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1 || true',
+      '  adb "${ADB_ARGS[@]}" shell dumpsys deviceidle whitelist +"$APP_PKG" >/dev/null 2>&1 || true',
+      '  echo "[4/5] Mengaktifkan Device Owner (Android 13 Kiosk)..."',
+      '  if adb "${ADB_ARGS[@]}" shell dpm set-device-owner "$ADMIN_RECEIVER"; then',
+      '    echo "[OK] Device Owner AKTIF!"',
+      '  else',
+      '    echo "[PERINGATAN] Device Owner gagal (mungkin sudah aktif sebelumnya atau masih ada akun Google login)."',
+      '  fi',
+      '  echo "[5/5] Mengirim konfigurasi Zero-Touch untuk kelas: $ROOM"',
+      "  local SAFE_ROOM=$(printf '%s' \"$ROOM\" | tr -cd 'A-Za-z0-9 ._-')",
+      "  local SAFE_PIN=$(printf '%s' \"${PIN:-}\" | tr -cd '0-9')",
+      '  if [ -n "$SAFE_PIN" ]; then',
+      "    adb \"${ADB_ARGS[@]}\" shell \"am start -n ${MAIN_ACTIVITY} -a com.example.action.ZERO_TOUCH_PROVISION --es server_url '${SERVER_URL}' --es api_token '${API_TOKEN}' --es room_name '${SAFE_ROOM}' --es admin_pin '${SAFE_PIN}'\"",
+      '  else',
+      "    adb \"${ADB_ARGS[@]}\" shell \"am start -n ${MAIN_ACTIVITY} -a com.example.action.ZERO_TOUCH_PROVISION --es server_url '${SERVER_URL}' --es api_token '${API_TOKEN}' --es room_name '${SAFE_ROOM}'\"",
+      '  fi',
+      '  echo "[OK] SELESAI untuk kelas ${ROOM}!"',
+      '}',
+      '',
+      'echo "Pilih mode pemasangan:"',
+      'echo "  [1] BATCH MASSAL 1-Wi-Fi (baca daftar IP & Kelas dari daftar_ifp.csv)"',
+      'echo "  [2] 1 Unit via Android 13 Wireless Debugging (Pairing Code 6 digit)"',
+      'echo "  [3] 1 Unit via Wi-Fi / LAN Network ADB (IP:5555 langsung)"',
+      'echo "  [4] 1 Unit via Kabel USB"',
+      'read -r -p "Pilih [1/2/3/4] (Enter = 1 Batch 1-Wi-Fi): " CONN_MODE || true',
+      'read -r -p "PIN Admin baru minimal 4 angka (Enter untuk lewati): " ADMIN_PIN || true',
+      '',
+      'case "${CONN_MODE:-1}" in',
+      '  1)',
+      '    if [ ! -f "./daftar_ifp.csv" ]; then',
+      '      printf "# Format: IP_HISENSE,NAMA_KELAS\\n192.168.30.101,X Farmasi 1\\n192.168.30.102,X Farmasi 2\\n" > "./daftar_ifp.csv"',
+      '      echo "[INFO] daftar_ifp.csv baru dibuat. Edit IP tiap kelas lalu jalankan ulang script ini."',
+      '      exit 0',
+      '    fi',
+      '    OK_CNT=0; FAIL_CNT=0',
+      '    while IFS=, read -r RAW_IP RAW_ROOM || [ -n "${RAW_IP:-}" ]; do',
+      '      RAW_IP=$(printf "%s" "${RAW_IP:-}" | tr -d " \\r\\n")',
+      '      RAW_ROOM=$(printf "%s" "${RAW_ROOM:-}" | tr -d "\\r\\n")',
+      '      [ -z "$RAW_IP" ] && continue',
+      '      case "$RAW_IP" in \\#*) continue ;; esac',
+      '      case "$RAW_IP" in *:*) TARGET_IP="$RAW_IP" ;; *) TARGET_IP="${RAW_IP}:5555" ;; esac',
+      '      [ -z "$RAW_ROOM" ] && RAW_ROOM="X Farmasi 1"',
+      '      echo "-----------------------------------------------------------------------"',
+      '      echo "[PANEL] ${RAW_ROOM} | ${TARGET_IP}"',
+      '      if adb connect "$TARGET_IP" && install_one_device "$TARGET_IP" "$RAW_ROOM" "${ADMIN_PIN:-}"; then',
+      '        OK_CNT=$((OK_CNT + 1))',
+      '      else',
+      '        FAIL_CNT=$((FAIL_CNT + 1))',
+      '      fi',
+      '    done < "./daftar_ifp.csv"',
+      '    echo "BATCH SELESAI! Berhasil: ${OK_CNT} panel | Gagal: ${FAIL_CNT} panel"',
+      '    ;;',
+      '  2)',
+      '    read -r -p "Masukkan IP:Port Pairing (contoh 192.168.30.50:37421): " PAIR_ADDR',
+      '    read -r -p "Masukkan 6 digit Kode Pairing Wi-Fi: " PAIR_CODE',
+      '    if [ -n "$PAIR_ADDR" ] && [ -n "$PAIR_CODE" ]; then adb pair "$PAIR_ADDR" "$PAIR_CODE"; fi',
+      '    read -r -p "Masukkan IP:Port Koneksi Wireless Debugging: " IFP_IP',
+      '    case "$IFP_IP" in *:*) ;; *) IFP_IP="${IFP_IP}:5555" ;; esac',
+      '    adb connect "$IFP_IP"',
+      '    read -r -p "Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): " ROOM_NAME || true',
+      '    install_one_device "$IFP_IP" "${ROOM_NAME:-X Farmasi 1}" "${ADMIN_PIN:-}"',
+      '    ;;',
+      '  3)',
+      '    read -r -p "Masukkan IP Hisense (contoh 192.168.30.50): " IFP_IP',
+      '    case "$IFP_IP" in *:*) ;; *) IFP_IP="${IFP_IP}:5555" ;; esac',
+      '    adb connect "$IFP_IP"',
+      '    adb devices',
+      '    read -r -p "Pastikan status device (Allow di layar jika unauthorized), lalu tekan Enter..." _ || true',
+      '    read -r -p "Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): " ROOM_NAME || true',
+      '    install_one_device "$IFP_IP" "${ROOM_NAME:-X Farmasi 1}" "${ADMIN_PIN:-}"',
+      '    ;;',
+      '  *)',
+      '    adb devices',
+      '    read -r -p "Pastikan Hisense muncul status device (Allow di layar jika unauthorized), lalu tekan Enter..." _ || true',
+      '    read -r -p "Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): " ROOM_NAME || true',
+      '    install_one_device "" "${ROOM_NAME:-X Farmasi 1}" "${ADMIN_PIN:-}"',
+      '    ;;',
+      'esac'
+    ];
+    res.writeHead(200, {
+      'Content-Type': 'text/x-shellscript; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="PASANG_KIOSK_IFP.sh"',
+      'Cache-Control': 'no-store'
+    });
+    return res.end(shLines.join('\n') + '\n');
+  }
+
+  if (req.method === 'GET' && cleanPath === '/api/managed-apps') {
+    return send(res, 200, { ok: true, apps: summarizeManagedAppsForAdmin() });
+  }
+  if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'managed-apps' && parts[2] && parts[3] === 'download') {
+    const appId = String(parts[2] || '').trim();
+    const entry = (state.managedApps || []).find(a => a && a.id === appId);
+    if (!entry) return send(res, 404, { ok: false, error: 'managed_app_not_found' });
+    const fp = path.join(MANAGED_APPS_DIR, path.basename(entry.fileName || ''));
+    if (!fs.existsSync(fp)) return send(res, 404, { ok: false, error: 'managed_app_file_missing' });
+    const st = fs.statSync(fp);
+    const dlName = (String(entry.name || entry.id).replace(/[^A-Za-z0-9._-]+/g, '_') || 'school-app') + '.apk';
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Length': st.size,
+      'Content-Disposition': 'attachment; filename="' + dlName + '"',
+      'X-APK-SHA256': String(entry.sha256 || ''),
+      'Cache-Control': 'no-store'
+    });
+    const rs = fs.createReadStream(fp);
+    rs.on('error', () => { try { res.end(); } catch {} });
+    return rs.pipe(res);
+  }
+  if (req.method === 'DELETE' && parts[0] === 'api' && parts[1] === 'managed-apps' && parts[2] && !parts[3]) {
+    const appId = String(parts[2] || '').trim();
+    const existing = (state.managedApps || []).find(a => a && a.id === appId);
+    if (existing && existing.fileName) {
+      try {
+        const fp = path.join(MANAGED_APPS_DIR, path.basename(existing.fileName));
+        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+      } catch {}
+    }
+    state.managedApps = (state.managedApps || []).filter(a => a && a.id !== appId);
+    Object.values(state.devices || {}).forEach(d => {
+      if (d && d.managedApps && d.managedApps[appId]) delete d.managedApps[appId];
+    });
+    saveState(true);
+    return send(res, 200, { ok: true, apps: summarizeManagedAppsForAdmin() });
+  }
+  if (req.method === 'POST' && cleanPath === '/api/managed-apps/upload') {
+    const MAX_MANAGED_APK = 250 * 1024 * 1024;
+    const appId = 'app_' + crypto.randomBytes(6).toString('hex');
+    const fileName = appId + '.apk';
+    try { fs.mkdirSync(MANAGED_APPS_DIR, { recursive: true }); } catch {}
+    const tmpPath = path.join(MANAGED_APPS_DIR, fileName + '.uploading.' + Date.now());
+    const finalPath = path.join(MANAGED_APPS_DIR, fileName);
+    const displayName = String(url.searchParams.get('name') || 'Aplikasi Sekolah').replace(/[\r\n<>]/g, '').trim().slice(0, 80) || 'Aplikasi Sekolah';
+    const targetScope = String(url.searchParams.get('targetScope') || 'ALL').toUpperCase() === 'SELECTED' ? 'SELECTED' : 'ALL';
+    const targetDeviceIds = String(url.searchParams.get('targetDeviceIds') || '')
+      .split(',')
+      .map(s => s.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '-'))
+      .filter(Boolean);
+
+    const hasher = crypto.createHash('sha256');
+    const ws = fs.createWriteStream(tmpPath);
+    let total = 0;
+    let headerChecked = false;
+    let aborted = false;
+
+    function failManagedUpload(code, err) {
+      if (aborted) return;
+      aborted = true;
+      try { ws.destroy(); } catch {}
+      try { fs.unlinkSync(tmpPath); } catch {}
+      send(res, code, { ok: false, error: err });
+    }
+    ws.on('error', () => failManagedUpload(500, 'Gagal menulis file APK sekolah ke penyimpanan server'));
+    req.on('data', chunk => {
+      if (aborted) return;
+      if (!headerChecked) {
+        headerChecked = true;
+        if (chunk.length < 2 || chunk[0] !== 0x50 || chunk[1] !== 0x4b) {
+          return failManagedUpload(400, 'File bukan APK Android yang valid (header ZIP/PK tidak ditemukan)');
+        }
+      }
+      total += chunk.length;
+      if (total > MAX_MANAGED_APK) return failManagedUpload(413, 'Ukuran APK melebihi batas 250 MB');
+      hasher.update(chunk);
+      if (!ws.write(chunk)) {
+        req.pause();
+        ws.once('drain', () => { if (!aborted) req.resume(); });
+      }
+    });
+    req.on('end', () => {
+      if (aborted) return;
+      ws.end(() => {
+        if (aborted) return;
+        if (total < 1024) return failManagedUpload(400, 'File APK terlalu kecil / kosong');
+        try {
+          fs.renameSync(tmpPath, finalPath);
+          const sha256 = hasher.digest('hex');
+          let packageName = '';
+          let versionCode = 0;
+          let versionName = '';
+          if (total <= 90 * 1024 * 1024) {
+            try {
+              const entries = unzipEntries(fs.readFileSync(finalPath));
+              const manifestBuf = entries.get('AndroidManifest.xml');
+              if (manifestBuf) {
+                const parsed = parseAxmlManifestVersion(manifestBuf);
+                packageName = String(parsed.packageName || '').trim();
+                versionCode = Number(parsed.versionCode || 0);
+                versionName = String(parsed.versionName || '').trim();
+              }
+            } catch {}
+          }
+          const entry = sanitizeManagedApp({
+            id: appId,
+            name: displayName,
+            packageName,
+            versionCode,
+            versionName,
+            fileName,
+            sizeBytes: total,
+            sha256,
+            enabled: true,
+            targetScope: (targetScope === 'SELECTED' && targetDeviceIds.length > 0) ? 'SELECTED' : 'ALL',
+            targetDeviceIds,
+            uploadedAtMillis: Date.now()
+          });
+          if (!Array.isArray(state.managedApps)) state.managedApps = [];
+          // If same packageName already exists, replace older file cleanly so IFP upgrades in place
+          if (entry.packageName) {
+            state.managedApps = state.managedApps.filter(old => {
+              if (old && old.packageName && old.packageName === entry.packageName) {
+                try {
+                  const oldFp = path.join(MANAGED_APPS_DIR, path.basename(old.fileName || ''));
+                  if (fs.existsSync(oldFp)) fs.unlinkSync(oldFp);
+                } catch {}
+                return false;
+              }
+              return true;
+            });
+          }
+          state.managedApps.unshift(entry);
+          saveState(true);
+          notifyAdmins('📦 APK Sekolah "' + entry.name + '" (' + (total / 1048576).toFixed(1) + ' MB) diunggah — distribusi Silent-Install Wi-Fi aktif.');
+          send(res, 200, { ok: true, app: entry, apps: summarizeManagedAppsForAdmin() });
+        } catch {
+          failManagedUpload(500, 'Gagal menyimpan APK sekolah di server');
+        }
+      });
+    });
+    req.on('error', () => failManagedUpload(500, 'Koneksi unggah terputus'));
+    return;
   }
   if (req.method === 'GET' && cleanPath === '/api/devices') {
     return send(res, 200, { devices: Object.keys(state.devices).map(k => getDevice(k)) });
@@ -3557,6 +4222,21 @@ const httpServer = http.createServer((req, res) => {
       notifyAdmins('⬆️ Perintah Update OTA dikirim ke panel ' + (dev.roomName || dev.deviceId) + '.');
       return send(res, 200, { ok: true, target: dev.deviceId, otaTriggerId: dev.otaTriggerId, versionCode: apk.versionCode || 0, versionName: apk.versionName || '' });
     }
+    if (req.method === 'PATCH' && parts[0] === 'api' && parts[1] === 'managed-apps' && parts[2] && !parts[3]) {
+      const appId = String(parts[2] || '').trim();
+      const idx = (state.managedApps || []).findIndex(a => a && a.id === appId);
+      if (idx < 0) return send(res, 404, { ok: false, error: 'managed_app_not_found' });
+      const cur = sanitizeManagedApp(state.managedApps[idx]);
+      if (typeof body.enabled === 'boolean') cur.enabled = body.enabled;
+      if (typeof body.name === 'string' && body.name.trim()) cur.name = body.name.trim().slice(0, 80);
+      if (body.targetScope === 'ALL' || body.targetScope === 'SELECTED') cur.targetScope = body.targetScope;
+      if (Array.isArray(body.targetDeviceIds)) {
+        cur.targetDeviceIds = Array.from(new Set(body.targetDeviceIds.map(x => String(x || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '-')).filter(Boolean)));
+      }
+      state.managedApps[idx] = cur;
+      saveState(true);
+      return send(res, 200, { ok: true, app: cur, apps: summarizeManagedAppsForAdmin() });
+    }
     if (parts[0] === 'api' && parts[1] === 'devices' && parts[2]) {
       const isActionRoute = req.method === 'POST' && (parts[3] === 'unlock' || parts[3] === 'lock' || parts[3] === 'qr-unlock');
       const dev = isActionRoute
@@ -3586,8 +4266,38 @@ const httpServer = http.createServer((req, res) => {
           latestApkUpdatedAtMillis: apk.updatedAtMillis || 0,
           otaAutoUpdateEnabled: getOtaAutoEnabled(),
           otaWindowHoursWib: getOtaWindowHoursWib(),
-          otaTriggerId: effectiveTrigger
+          otaTriggerId: effectiveTrigger,
+          managedApps: getManagedAppsForDevice(dev.deviceId)
         }));
+      }
+      if (req.method === 'POST' && parts[3] === 'managed-apps' && parts[4] === 'report') {
+        markDeviceHeartbeat(dev);
+        const appId = String(body.appId || '').trim();
+        const status = String(body.status || 'INSTALLED').trim().toUpperCase();
+        const pkgName = String(body.packageName || '').trim().slice(0, 140);
+        const verCode = Number.isFinite(Number(body.versionCode)) ? Math.max(0, Math.floor(Number(body.versionCode))) : 0;
+        const verName = String(body.versionName || '').trim().slice(0, 40);
+        const sha256 = String(body.sha256 || '').trim().toLowerCase();
+        const message = String(body.message || '').trim().slice(0, 200);
+        if (!appId) return send(res, 400, { ok: false, error: 'missing_app_id' });
+        if (!dev.managedApps || typeof dev.managedApps !== 'object') dev.managedApps = {};
+        dev.managedApps[appId] = {
+          status,
+          packageName: pkgName,
+          versionCode: verCode,
+          sha256,
+          message,
+          updatedAtMillis: Date.now()
+        };
+        // Backfill metadata for large (>90MB) APKs discovered by Android PackageManager
+        const targetApp = (state.managedApps || []).find(a => a && a.id === appId);
+        if (targetApp) {
+          if (!targetApp.packageName && pkgName) targetApp.packageName = pkgName;
+          if (!targetApp.versionCode && verCode > 0) targetApp.versionCode = verCode;
+          if (!targetApp.versionName && verName) targetApp.versionName = verName;
+        }
+        saveState();
+        return send(res, 200, { ok: true });
       }
       if (req.method === 'POST' && parts[3] === 'verify') {
         markDeviceHeartbeat(dev);

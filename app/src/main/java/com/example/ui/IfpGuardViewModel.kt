@@ -22,6 +22,7 @@ import com.example.data.DEFAULT_LAN_FALLBACK_URL
 import com.example.data.DEFAULT_SCHOOL_SERVER_URL
 import com.example.data.DeviceStatusDto
 import com.example.data.FullSyncRequest
+import com.example.data.ManagedAppReportRequest
 import com.example.data.PairingRedeemResponse
 import com.example.data.SupportMessageDto
 import com.example.data.SyncDiagnosticReport
@@ -29,6 +30,7 @@ import com.example.data.TeacherEntry
 import com.example.data.UnlockSource
 import com.example.data.XlsxSpreadsheetParser
 import com.example.kiosk.KioskController
+import com.example.ota.ManagedAppDeployer
 import com.example.ota.OtaReleaseInfo
 import com.example.ota.OtaUpdateManager
 import com.example.security.QrChallengeEngine
@@ -45,6 +47,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 data class IssuedTeacherToken(
@@ -108,6 +112,8 @@ data class IfpGuardUiState(
     val connectionTestMessage: String? = null,
     val isTestingConnection: Boolean = false,
     val isSyncingWithServer: Boolean = false,
+    val isStartupSyncing: Boolean = false,
+    val isZeroTouchProvisioning: Boolean = false,
     val syncErrorMessage: String? = null,
     val lastSyncedAtMillis: Long = 0L,
     val isRunningSyncDiagnostics: Boolean = false,
@@ -119,7 +125,8 @@ data class IfpGuardUiState(
     val dismissedOtaVersionCode: Int = 0,
     val isInstallingOtaUpdate: Boolean = false,
     val otaDownloadProgressPercent: Int = 0,
-    val otaStatusMessage: String? = null
+    val otaStatusMessage: String? = null,
+    val pendingMinimizeToDesktop: Boolean = false
 ) {
     val cooldownRemainingSeconds: Int
         get() {
@@ -142,6 +149,8 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var maintenanceModeUnlocked: Boolean = false
+    private var hasDoneInitialStartupSync: Boolean = false
+    private val lastImmediateSyncMillis = AtomicLong(0L)
 
     private val _uiState = MutableStateFlow(
         IfpGuardUiState(
@@ -170,12 +179,19 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     bootCfg.lastKnownBootCount > 0 &&
                     currentBootCount != bootCfg.lastKnownBootCount
                 ) {
-                    repository.lockScreen(pendingServerSync = true)
-                    KioskController.syncKioskState(
-                        context = appContext,
-                        isIfpRole = true,
-                        isLocked = true
-                    )
+                    if (bootCfg.isMaintenancePausedNow()) {
+                        KioskController.setHomeLauncherActive(appContext, enabled = false)
+                    } else {
+                        if (bootCfg.isAppPaused) {
+                            repository.clearAppPaused()
+                        }
+                        repository.lockScreen(pendingServerSync = true)
+                        KioskController.syncKioskState(
+                            context = appContext,
+                            isIfpRole = true,
+                            isLocked = true
+                        )
+                    }
                 }
                 if (currentBootCount != bootCfg.lastKnownBootCount) {
                     repository.saveBootCount(currentBootCount)
@@ -203,6 +219,18 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 syncForegroundService(config)
+
+                if (!hasDoneInitialStartupSync &&
+                    config.isSetupComplete &&
+                    config.casaOsUrl.isNotBlank() &&
+                    config.casaOsApiToken.isNotBlank()
+                ) {
+                    hasDoneInitialStartupSync = true
+                    triggerImmediateFullSync(
+                        reason = "startup",
+                        showOverlay = checkInternetConnectedNow() && config.role == AppRole.IFP
+                    )
+                }
             }
         }
 
@@ -226,7 +254,12 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
 
-                if (cfg.isSetupComplete && cfg.role == AppRole.IFP && !cfg.isLocked &&
+                if (cfg.isSetupComplete && cfg.role == AppRole.IFP &&
+                    cfg.isAppPaused && cfg.appPausedUntilMillis > 0L && now >= cfg.appPausedUntilMillis
+                ) {
+                    resumeAppFromMaintenance(reason = "Timer matikan sementara selesai · Kunci IFP aktif kembali")
+                } else if (cfg.isSetupComplete && cfg.role == AppRole.IFP && !cfg.isLocked &&
+                    !cfg.isMaintenancePausedNow(now) &&
                     cfg.unlockExpiresAtMillis > 0L && now >= cfg.unlockExpiresAtMillis
                 ) {
                     lockIfpScreen(notifyServer = true, reason = "Waktu sesi selesai · Layar terkunci otomatis")
@@ -246,13 +279,17 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 }
                 val state = _uiState.value
                 val cfg = state.config
-                if (cfg.casaOsUrl.isNotBlank() && (cfg.isSetupComplete || state.showAdminSettings)) {
-                    pollCasaOsServer(cfg, syncRoster = (pollCycle % 3 == 0))
-                    flushPendingAlertsIfAny(cfg)
-                } else if (cfg.casaOsUrl.isNotBlank() && internetNow && pollCycle % 4 == 0) {
+                if (state.isLoaded && cfg.casaOsUrl.isNotBlank() && (cfg.isSetupComplete || state.showAdminSettings)) {
+                    val recentlyImmediateSynced = (System.currentTimeMillis() - lastImmediateSyncMillis.get()) < 3_500L
+                    if (!recentlyImmediateSynced) {
+                        pollCasaOsServer(cfg, syncRoster = (pollCycle % 3 == 0))
+                        flushPendingAlertsIfAny(cfg)
+                    }
+                    pollCycle++
+                } else if (state.isLoaded && cfg.casaOsUrl.isNotBlank() && internetNow && pollCycle % 4 == 0) {
                     checkServerHealthForAppUpdate(cfg)
+                    pollCycle++
                 }
-                pollCycle++
                 delay(4000L)
             }
         }
@@ -299,10 +336,14 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
 
     private fun updateInternetState() {
         val onlineNow = checkInternetConnectedNow()
+        var becameOnline = false
         _uiState.update { prev ->
             if (prev.isInternetConnected == onlineNow) {
                 prev
             } else {
+                if (!prev.isInternetConnected && onlineNow) {
+                    becameOnline = true
+                }
                 prev.copy(
                     isInternetConnected = onlineNow,
                     connectionState = if (!onlineNow && prev.config.casaOsUrl.isNotBlank()) {
@@ -311,6 +352,67 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         prev.connectionState
                     }
                 )
+            }
+        }
+        if (becameOnline) {
+            val st = _uiState.value
+            val nonIntrusiveOverlay = st.config.role == AppRole.IFP &&
+                st.config.isLocked &&
+                st.enteredToken.isBlank() &&
+                !st.showAdminPinDialog &&
+                !st.showAdminSettings
+            triggerImmediateFullSync(reason = "reconnect", showOverlay = nonIntrusiveOverlay)
+        }
+    }
+
+    fun onAppResumed() {
+        refreshDeviceOwnerStatus()
+        val st = _uiState.value
+        val cfg = st.config
+        val elapsedSinceSync = System.currentTimeMillis() - st.lastSyncedAtMillis
+        if (st.isLoaded &&
+            cfg.isSetupComplete &&
+            cfg.casaOsUrl.isNotBlank() &&
+            cfg.casaOsApiToken.isNotBlank() &&
+            checkInternetConnectedNow() &&
+            elapsedSinceSync >= 15_000L
+        ) {
+            triggerImmediateFullSync(reason = "resume", showOverlay = false)
+        }
+    }
+
+    private fun triggerImmediateFullSync(reason: String, showOverlay: Boolean) {
+        val now = System.currentTimeMillis()
+        val prevSync = lastImmediateSyncMillis.get()
+        if (reason != "startup" && (now - prevSync) < 3_000L) return
+        lastImmediateSyncMillis.set(now)
+
+        viewModelScope.launch {
+            val cfg = repository.getCurrentConfig()
+            if (!cfg.isSetupComplete || cfg.casaOsUrl.isBlank() || cfg.casaOsApiToken.isBlank()) {
+                return@launch
+            }
+            val shouldShowOverlay = showOverlay && checkInternetConnectedNow()
+            val overlayStartedAt = System.currentTimeMillis()
+            if (shouldShowOverlay) {
+                _uiState.update { it.copy(isStartupSyncing = true) }
+                // Safety cap: never block offline/slow-Wi-Fi teacher login longer than 4.5s
+                viewModelScope.launch {
+                    delay(4_500L)
+                    _uiState.update { it.copy(isStartupSyncing = false) }
+                }
+            }
+            try {
+                pollCasaOsServer(cfg, syncRoster = true)
+                flushPendingAlertsIfAny(cfg)
+            } finally {
+                if (shouldShowOverlay) {
+                    val elapsed = System.currentTimeMillis() - overlayStartedAt
+                    if (elapsed < 450L) {
+                        delay(450L - elapsed)
+                    }
+                    _uiState.update { it.copy(isStartupSyncing = false) }
+                }
             }
         }
     }
@@ -392,15 +494,187 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         showMessage("Proteksi penuh Android 13 (Auto-Boot Home, Anti-Uninstall & Anti-Safe-Mode) aktif kembali.")
     }
 
+    fun pauseAppForMaintenance(durationMinutes: Int) {
+        viewModelScope.launch {
+            val appContext = getApplication<Application>()
+            val cfg = repository.getCurrentConfig()
+            repository.setAppPaused(durationMinutes)
+            KioskController.setHomeLauncherActive(appContext, enabled = false)
+            SessionGuardService.stop(appContext)
+            val durationLabel = when {
+                durationMinutes <= 0 -> "Tanpa Batas (Manual)"
+                durationMinutes % 60 == 0 -> "${durationMinutes / 60} Jam"
+                else -> "$durationMinutes Menit"
+            }
+            reportOrQueueAlert(
+                type = "MAINTENANCE_PAUSED",
+                actorName = "Admin IT",
+                detail = "⏸ Aplikasi kunci IFP di ${cfg.roomName} dimatikan sementara ($durationLabel)."
+            )
+            refreshDeviceOwnerStatus()
+            _uiState.update {
+                it.copy(
+                    showAdminSettings = false,
+                    pendingMinimizeToDesktop = true,
+                    statusBanner = "Aplikasi IFP dimatikan sementara ($durationLabel) · Membuka Desktop Hisense"
+                )
+            }
+        }
+    }
+
+    fun resumeAppFromMaintenance(
+        reason: String = "Kunci IFP diaktifkan kembali",
+        notifyServer: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val appContext = getApplication<Application>()
+            val cfg = repository.getCurrentConfig()
+            maintenanceModeUnlocked = false
+            repository.clearAppPaused()
+            repository.lockScreen(pendingServerSync = notifyServer)
+            KioskController.syncKioskState(
+                context = appContext,
+                isIfpRole = cfg.isSetupComplete && cfg.role == AppRole.IFP,
+                isLocked = true,
+                isAppPaused = false
+            )
+            if (notifyServer && cfg.casaOsApiToken.isNotBlank()) {
+                val res = callAdminApiWithLanFallback(cfg) { url ->
+                    apiClient.remoteLock(
+                        baseUrl = url,
+                        apiToken = cfg.casaOsApiToken,
+                        deviceId = cfg.deviceId,
+                        roomName = cfg.roomName,
+                        reason = "maintenance_resumed"
+                    )
+                }
+                if (res is ApiResult.Success) {
+                    repository.clearPendingServerLockSync()
+                }
+            }
+            reportOrQueueAlert(
+                type = "MAINTENANCE_RESUMED",
+                actorName = "Admin IT",
+                detail = "🔒 Aplikasi kunci IFP di ${cfg.roomName} diaktifkan kembali ($reason)."
+            )
+            refreshDeviceOwnerStatus()
+            _uiState.update {
+                it.copy(
+                    showAdminSettings = false,
+                    enteredToken = "",
+                    tokenError = null,
+                    statusBanner = reason
+                )
+            }
+        }
+    }
+
+    fun clearDeviceOwnerPermanently() {
+        viewModelScope.launch {
+            val appContext = getApplication<Application>()
+            val cfg = repository.getCurrentConfig()
+            maintenanceModeUnlocked = true
+            repository.setAppPaused(durationMinutes = 0)
+            SessionGuardService.stop(appContext)
+            val cleared = KioskController.clearDeviceOwnerForUninstall(appContext)
+            refreshDeviceOwnerStatus()
+            if (cleared) {
+                reportOrQueueAlert(
+                    type = "MAINTENANCE_PAUSED",
+                    actorName = "Admin IT",
+                    detail = "🔓 Device Owner dicabut di ${cfg.roomName} (siap uninstall / servis pabrik)."
+                )
+                showMessage("Device Owner berhasil dicabut · Aplikasi sekarang bisa di-uninstall normal dari Pengaturan Android.")
+            } else {
+                showMessage("Blokir uninstall & Home Launcher dilepas · Jika masih Device Owner, cabut lewat ADB.")
+            }
+        }
+    }
+
+    fun consumePendingMinimizeToDesktop() {
+        _uiState.update { it.copy(pendingMinimizeToDesktop = false) }
+    }
+
+    fun handleZeroTouchProvisioning(
+        serverUrl: String?,
+        apiToken: String?,
+        roomName: String?,
+        deviceId: String?,
+        adminPin: String?
+    ) {
+        val cleanUrl = serverUrl?.trim()?.trimEnd('/').orEmpty()
+        val cleanToken = apiToken?.trim().orEmpty()
+        val cleanRoom = roomName?.trim().orEmpty()
+        if (cleanUrl.isBlank() || !apiClient.isValidServerUrl(cleanUrl) || cleanToken.isBlank()) {
+            showMessage("Zero-Touch ditolak: URL server atau API Token tidak valid")
+            return
+        }
+        viewModelScope.launch {
+            val existing = repository.getCurrentConfig()
+            val allowed = !existing.isSetupComplete ||
+                existing.casaOsApiToken.isBlank() ||
+                existing.casaOsApiToken == cleanToken
+            if (!allowed) {
+                reportOrQueueAlert(
+                    type = "ADMIN_PIN_FAILED",
+                    actorName = "Sistem",
+                    detail = "🚨 Percobaan Zero-Touch Provisioning dengan API Token tidak cocok ditolak di ${existing.roomName}."
+                )
+                return@launch
+            }
+            val resolvedRoom = cleanRoom.ifBlank { existing.roomName.ifBlank { "X Farmasi 1" } }
+            _uiState.update { it.copy(isZeroTouchProvisioning = true) }
+            try {
+                maintenanceModeUnlocked = false
+                repository.applyZeroTouchProvisioning(
+                    serverUrl = cleanUrl,
+                    apiToken = cleanToken,
+                    roomName = resolvedRoom,
+                    deviceId = deviceId,
+                    adminPin = adminPin
+                )
+                val updated = repository.getCurrentConfig()
+                val pairRes = callAdminApiWithLanFallback(updated) { url ->
+                    apiClient.pairDevice(url, updated.casaOsApiToken, updated.roomName)
+                }
+                if (pairRes is ApiResult.Success) {
+                    repository.applyServerSyncSnapshot(
+                        totpSecret = pairRes.data.totpSecret.takeIf { TotpEngine.isValidSecret(it) },
+                        totpPeriodSeconds = pairRes.data.totpPeriodSeconds.takeIf { it in 60..3600 },
+                        botUsername = pairRes.data.botUsername,
+                        classes = pairRes.data.classes.takeIf { it.isNotEmpty() },
+                        teachers = pairRes.data.teachers.takeIf { it.isNotEmpty() }
+                    )
+                }
+                syncAllWithServerInternal(repository.getCurrentConfig(), forceMergeLocalToServer = false, silent = false)
+                refreshDeviceOwnerStatus()
+                _uiState.update {
+                    it.copy(
+                        isZeroTouchProvisioning = false,
+                        showAdminSettings = false,
+                        showAdminPinDialog = false,
+                        statusBanner = "Zero-Touch berhasil · Panel $resolvedRoom tersinkron & terkunci otomatis!"
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(isZeroTouchProvisioning = false) }
+            }
+        }
+    }
+
     private fun syncForegroundService(config: AppConfig) {
         val appContext = getApplication<Application>()
         val isIfp = config.isSetupComplete && config.role == AppRole.IFP
+        val isPausedNow = config.isMaintenancePausedNow()
         if (!maintenanceModeUnlocked) {
             KioskController.syncKioskState(
                 context = appContext,
                 isIfpRole = isIfp,
-                isLocked = isIfp && config.isLocked && !_uiState.value.showAdminSettings
+                isLocked = isIfp && config.isLocked && !_uiState.value.showAdminSettings,
+                isAppPaused = isPausedNow
             )
+        } else if (isPausedNow) {
+            KioskController.setHomeLauncherActive(appContext, enabled = false)
         }
         _uiState.update {
             it.copy(
@@ -410,7 +684,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 isMaintenanceUnlocked = maintenanceModeUnlocked
             )
         }
-        if (isIfp && !config.isLocked) {
+        if (isIfp && !config.isLocked && !isPausedNow) {
             SessionGuardService.start(appContext)
         } else {
             SessionGuardService.stop(appContext)
@@ -721,55 +995,70 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         repository.setSchoolAnnouncement(remoteAnn)
                     }
                     evaluateOtaUpdateFromDeviceStatus(config, remote, isOwnerNow)
+                    evaluateManagedSchoolAppsFromStatus(config, remote, isOwnerNow)
                     if (config.role == AppRole.IFP && config.isSetupComplete) {
-                        if (config.isLocked && remote.locked && remote.updatedAtMillis > lastObservedRemoteLockAt) {
-                            lastObservedRemoteLockAt = remote.updatedAtMillis
-                        }
-                        if (config.isLocked && !remote.locked && remote.updatedAtMillis > lastObservedRemoteUnlockAt) {
-                            val validExpiry = remote.expiresAtMillis
-                            if (validExpiry == 0L || validExpiry > System.currentTimeMillis()) {
-                                lastObservedRemoteUnlockAt = remote.updatedAtMillis
-                                val unlockSource = when (remote.source) {
-                                    "qr_scan", "telegram_qr" -> UnlockSource.QR_SCAN
-                                    "rfid_card" -> UnlockSource.RFID_CARD
-                                    else -> UnlockSource.ONLINE_CASAOS
-                                }
-                                val teacherLabel = remote.activeTeacherName.orEmpty()
-                                repository.unlockScreen(
-                                    durationMinutes = config.defaultSessionMinutes,
-                                    source = unlockSource,
-                                    teacherName = teacherLabel,
-                                    customExpiresAtMillis = if (validExpiry > 0L) validExpiry else null
-                                )
-                                _uiState.update {
-                                    it.copy(
-                                        enteredToken = "",
-                                        tokenError = null,
-                                        statusBanner = if (teacherLabel.isNotBlank()) {
-                                            "Dibuka oleh $teacherLabel"
-                                        } else {
-                                            "Dibuka jarak jauh via CasaOS"
-                                        }
-                                    )
-                                }
-                            }
-                        } else if (!config.isLocked && remote.locked && remote.updatedAtMillis > lastObservedRemoteLockAt) {
-                            lastObservedRemoteLockAt = remote.updatedAtMillis
-                            val isExplicitRemoteLock = remote.source == "remote_lock" ||
-                                remote.source == "web_teacher_lock" ||
-                                remote.source == "teacher_finish" ||
-                                remote.source == "telegram_lock" ||
-                                remote.source == "emergency_lock_all" ||
-                                remote.source == "telegram_lock_all" ||
-                                remote.source == "web_lock_all" ||
-                                remote.source == "web_admin"
-                            if (config.unlockSource == UnlockSource.ONLINE_CASAOS ||
-                                config.unlockSource == UnlockSource.QR_SCAN ||
-                                isExplicitRemoteLock
+                        val isPausedNow = config.isMaintenancePausedNow()
+                        val isExplicitRemoteLock = remote.source == "remote_lock" ||
+                            remote.source == "web_teacher_lock" ||
+                            remote.source == "teacher_finish" ||
+                            remote.source == "telegram_lock" ||
+                            remote.source == "emergency_lock_all" ||
+                            remote.source == "telegram_lock_all" ||
+                            remote.source == "web_lock_all" ||
+                            remote.source == "web_admin"
+
+                        if (isPausedNow) {
+                            if (remote.locked && isExplicitRemoteLock &&
+                                remote.updatedAtMillis > maxOf(lastObservedRemoteLockAt, config.appPausedAtMillis)
                             ) {
-                                repository.lockScreen()
-                                _uiState.update {
-                                    it.copy(statusBanner = "Dikunci jarak jauh via CasaOS")
+                                lastObservedRemoteLockAt = remote.updatedAtMillis
+                                resumeAppFromMaintenance(
+                                    reason = "Kunci IFP diaktifkan kembali jarak jauh via CasaOS",
+                                    notifyServer = false
+                                )
+                            }
+                        } else {
+                            if (config.isLocked && remote.locked && remote.updatedAtMillis > lastObservedRemoteLockAt) {
+                                lastObservedRemoteLockAt = remote.updatedAtMillis
+                            }
+                            if (config.isLocked && !remote.locked && remote.updatedAtMillis > lastObservedRemoteUnlockAt) {
+                                val validExpiry = remote.expiresAtMillis
+                                if (validExpiry == 0L || validExpiry > System.currentTimeMillis()) {
+                                    lastObservedRemoteUnlockAt = remote.updatedAtMillis
+                                    val unlockSource = when (remote.source) {
+                                        "qr_scan", "telegram_qr" -> UnlockSource.QR_SCAN
+                                        "rfid_card" -> UnlockSource.RFID_CARD
+                                        else -> UnlockSource.ONLINE_CASAOS
+                                    }
+                                    val teacherLabel = remote.activeTeacherName.orEmpty()
+                                    repository.unlockScreen(
+                                        durationMinutes = config.defaultSessionMinutes,
+                                        source = unlockSource,
+                                        teacherName = teacherLabel,
+                                        customExpiresAtMillis = if (validExpiry > 0L) validExpiry else null
+                                    )
+                                    _uiState.update {
+                                        it.copy(
+                                            enteredToken = "",
+                                            tokenError = null,
+                                            statusBanner = if (teacherLabel.isNotBlank()) {
+                                                "Dibuka oleh $teacherLabel"
+                                            } else {
+                                                "Dibuka jarak jauh via CasaOS"
+                                            }
+                                        )
+                                    }
+                                }
+                            } else if (!config.isLocked && remote.locked && remote.updatedAtMillis > lastObservedRemoteLockAt) {
+                                lastObservedRemoteLockAt = remote.updatedAtMillis
+                                if (config.unlockSource == UnlockSource.ONLINE_CASAOS ||
+                                    config.unlockSource == UnlockSource.QR_SCAN ||
+                                    isExplicitRemoteLock
+                                ) {
+                                    repository.lockScreen()
+                                    _uiState.update {
+                                        it.copy(statusBanner = "Dikunci jarak jauh via CasaOS")
+                                    }
                                 }
                             }
                         }
@@ -1685,6 +1974,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         return s.isLoaded &&
             s.config.isSetupComplete &&
             s.config.isLocked &&
+            !s.config.isMaintenancePausedNow(s.currentTimeMillis) &&
             !s.showAdminSettings &&
             !s.showAdminPinDialog
     }
@@ -2161,6 +2451,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         val canRunSilentAutoOta = config.role == AppRole.IFP &&
             config.isSetupComplete &&
             config.isLocked &&
+            !config.isMaintenancePausedNow() &&
             !_uiState.value.showAdminSettings &&
             !_uiState.value.isInstallingOtaUpdate &&
             isDeviceOwner
@@ -2176,6 +2467,79 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             lastHandledOtaTriggerId = maxOf(lastHandledOtaTriggerId, release.triggerId)
             lastAutoOtaAttemptMillis = now
             performOtaInstall(config, release, silentIfDeviceOwner = true)
+        }
+    }
+
+    private val managedAppDeployInFlight = AtomicBoolean(false)
+    private val managedAppRetryAfter = ConcurrentHashMap<String, Long>()
+
+    private fun evaluateManagedSchoolAppsFromStatus(
+        config: AppConfig,
+        remote: DeviceStatusDto,
+        isDeviceOwner: Boolean
+    ) {
+        if (!isDeviceOwner ||
+            config.role != AppRole.IFP ||
+            !config.isSetupComplete ||
+            _uiState.value.isInstallingOtaUpdate ||
+            remote.managedApps.isEmpty()
+        ) {
+            return
+        }
+        val appContext = getApplication<Application>()
+        val now = System.currentTimeMillis()
+        val pendingApps = remote.managedApps.filter { app ->
+            if (app.id.isBlank()) return@filter false
+            if (ManagedAppDeployer.isAlreadyApplied(appContext, app)) return@filter false
+            val backoffKey = "${app.id}:${app.sha256}"
+            val retryAt = managedAppRetryAfter[backoffKey] ?: 0L
+            now >= retryAt
+        }
+        if (pendingApps.isEmpty()) return
+        if (!managedAppDeployInFlight.compareAndSet(false, true)) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val baseUrls = teacherServerCandidates(config)
+                for (app in pendingApps) {
+                    val outcome = ManagedAppDeployer.deployOneApp(
+                        context = appContext,
+                        app = app,
+                        serverBaseUrls = baseUrls,
+                        apiToken = config.casaOsApiToken
+                    )
+                    val backoffKey = "${app.id}:${app.sha256}"
+                    if (outcome.status == "FAILED") {
+                        managedAppRetryAfter[backoffKey] = System.currentTimeMillis() + 10 * 60_000L
+                    } else {
+                        managedAppRetryAfter.remove(backoffKey)
+                    }
+                    callAdminApiWithLanFallback(config) { url ->
+                        apiClient.reportManagedAppStatus(
+                            baseUrl = url,
+                            apiToken = config.casaOsApiToken,
+                            deviceId = config.deviceId,
+                            request = ManagedAppReportRequest(
+                                appId = outcome.appId,
+                                status = outcome.status,
+                                packageName = outcome.packageName,
+                                versionCode = outcome.versionCode,
+                                versionName = outcome.versionName,
+                                sha256 = outcome.sha256,
+                                message = outcome.message,
+                                roomName = config.roomName
+                            )
+                        )
+                    }
+                    if (outcome.status == "INSTALLED") {
+                        _uiState.update {
+                            it.copy(statusBanner = "Aplikasi sekolah terpasang otomatis: ${app.name}")
+                        }
+                    }
+                }
+            } finally {
+                managedAppDeployInFlight.set(false)
+            }
         }
     }
 
@@ -2710,14 +3074,23 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
-            val ok = repository.verifyAdminPin(pin)
-            if (ok) {
+            val pinOk = repository.verifyAdminPin(pin)
+            val totpOk = !pinOk &&
+                pin.length == 6 &&
+                TotpEngine.isValidSecret(cfg.totpSecret) &&
+                TotpEngine.verifyCode(
+                    base32Secret = cfg.totpSecret,
+                    candidateCode = pin,
+                    periodSeconds = cfg.totpPeriodSeconds
+                )
+            if (pinOk || totpOk) {
                 _uiState.update {
                     it.copy(
                         showAdminPinDialog = false,
                         adminPinError = null,
                         showAdminSettings = true,
-                        connectionTestMessage = null
+                        connectionTestMessage = null,
+                        statusBanner = if (totpOk) "Menu Admin dibuka via Token Dinamis 6 digit" else it.statusBanner
                     )
                 }
                 syncAllWithServerInternal(repository.getCurrentConfig(), forceMergeLocalToServer = false, silent = true)
@@ -2725,12 +3098,12 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 reportOrQueueAlert(
                     type = "ADMIN_PIN_FAILED",
                     actorName = "Diduga Siswa / Tidak Dikenal",
-                    detail = "🚨 Percobaan masuk Menu Admin dengan PIN salah di ${cfg.roomName}."
+                    detail = "🚨 Percobaan masuk Menu Admin dengan PIN/Token salah di ${cfg.roomName}."
                 )
-                val showIfpWarning = cfg.role == AppRole.IFP && cfg.isLocked && cfg.isSetupComplete
+                val showIfpWarning = cfg.role == AppRole.IFP && cfg.isLocked && cfg.isSetupComplete && !cfg.isMaintenancePausedNow()
                 _uiState.update {
                     it.copy(
-                        adminPinError = "PIN Admin salah (kejadian dicatat & dilaporkan)",
+                        adminPinError = "PIN Admin / Token 6 digit salah (kejadian dicatat & dilaporkan)",
                         showAdminPinDialog = if (showIfpWarning) false else it.showAdminPinDialog,
                         tamperWarning = if (showIfpWarning) {
                             TamperWarningState(

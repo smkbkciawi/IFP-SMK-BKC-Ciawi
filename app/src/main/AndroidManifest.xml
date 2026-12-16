@@ -40,6 +40,10 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="com.example.action.ZERO_TOUCH_PROVISION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- Enabled programmatically ONLY on IFP devices when locked so Android 13 boots straight into the lock screen without affecting Teacher phones -->

@@ -16,7 +16,7 @@ android {
     applicationId = "com.aistudio.ifpguard.vxrkmt"
     minSdk = 24
     targetSdk = 36
-    val appVersionCode = (System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 3).coerceAtLeast(3)
+    val appVersionCode = (System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 5).coerceAtLeast(5)
     val appVersionName = System.getenv("APP_VERSION_NAME")?.trim()?.takeIf { it.isNotBlank() } ?: "1.$appVersionCode"
     versionCode = appVersionCode
     versionName = appVersionName

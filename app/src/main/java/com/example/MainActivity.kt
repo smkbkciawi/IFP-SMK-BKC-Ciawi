@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -26,21 +25,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.AppRole
 import com.example.kiosk.KioskController
 import com.example.security.RfidKeyboardBuffer
 import com.example.ui.IfpGuardViewModel
 import com.example.ui.components.AdminPinDialog
 import com.example.ui.components.AppUpdateAvailableDialog
+import com.example.ui.components.GlassBackdrop
+import com.example.ui.components.IfpProcessingOverlay
+import com.example.ui.components.IfpProcessingOverlayState
 import com.example.ui.screens.AdminSettingsScreen
 import com.example.ui.screens.IfpLockScreen
+import com.example.ui.screens.IfpMaintenancePausedScreen
 import com.example.ui.screens.IfpUnlockedScreen
 import com.example.ui.screens.SetupWizardScreen
 import com.example.ui.theme.IfpGuardTheme
@@ -105,7 +106,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         rfidBuffer.clear()
-        viewModel.refreshDeviceOwnerStatus()
+        viewModel.onAppResumed()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -116,8 +117,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == ACTION_LOCK_NOW) {
-            viewModel.lockIfpScreen(notifyServer = true, reason = "Layar dikunci otomatis")
+        when (intent?.action) {
+            ACTION_LOCK_NOW -> {
+                viewModel.lockIfpScreen(notifyServer = true, reason = "Layar dikunci otomatis")
+            }
+            ACTION_ZERO_TOUCH_PROVISION -> {
+                viewModel.handleZeroTouchProvisioning(
+                    serverUrl = intent.getStringExtra(EXTRA_SERVER_URL),
+                    apiToken = intent.getStringExtra(EXTRA_API_TOKEN),
+                    roomName = intent.getStringExtra(EXTRA_ROOM_NAME),
+                    deviceId = intent.getStringExtra(EXTRA_DEVICE_ID),
+                    adminPin = intent.getStringExtra(EXTRA_ADMIN_PIN)
+                )
+            }
         }
     }
 
@@ -136,6 +148,12 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_LOCK_NOW = "com.example.action.LOCK_NOW"
+        const val ACTION_ZERO_TOUCH_PROVISION = "com.example.action.ZERO_TOUCH_PROVISION"
+        const val EXTRA_SERVER_URL = "server_url"
+        const val EXTRA_API_TOKEN = "api_token"
+        const val EXTRA_ROOM_NAME = "room_name"
+        const val EXTRA_DEVICE_ID = "device_id"
+        const val EXTRA_ADMIN_PIN = "admin_pin"
     }
 }
 
@@ -161,15 +179,25 @@ private fun IfpGuardAppRoot(
         onSyncKeepScreenOn(shouldKeepScreenOn)
     }
 
-    // Enforce Android 13 Lock Task Mode only when IFP is locked and not inside Admin settings
+    val isMaintenancePaused = uiState.config.isMaintenancePausedNow(uiState.currentTimeMillis)
+
+    // Enforce Android 13 Lock Task Mode only when IFP is locked, not paused, and not inside Admin settings
     val shouldEnforceKioskLock = uiState.isLoaded &&
         uiState.config.isSetupComplete &&
         uiState.config.isLocked &&
+        !isMaintenancePaused &&
         !uiState.showAdminSettings &&
         !uiState.isMaintenanceUnlocked
 
     LaunchedEffect(shouldEnforceKioskLock) {
         onSyncLockTask(shouldEnforceKioskLock)
+    }
+
+    LaunchedEffect(uiState.pendingMinimizeToDesktop) {
+        if (uiState.pendingMinimizeToDesktop) {
+            viewModel.consumePendingMinimizeToDesktop()
+            onMinimizeToUseIfp()
+        }
     }
 
     // Request POST_NOTIFICATIONS on Android 13+ when IFP enters unlocked mode so quick-lock notification is visible
@@ -205,12 +233,7 @@ private fun IfpGuardAppRoot(
         ) {
             when {
                 !uiState.isLoaded -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
+                    GlassBackdrop { }
                 }
                 uiState.showAdminSettings -> {
                     AdminSettingsScreen(
@@ -250,6 +273,9 @@ private fun IfpGuardAppRoot(
                         onCleanDummyTeachersQuick = viewModel::cleanDummyTeachersQuick,
                         onReleaseKioskMaintenance = viewModel::releaseKioskForMaintenance,
                         onReapplyKioskHardening = viewModel::reapplyKioskHardening,
+                        onPauseAppForMaintenance = viewModel::pauseAppForMaintenance,
+                        onResumeAppFromMaintenance = { viewModel.resumeAppFromMaintenance() },
+                        onClearDeviceOwnerPermanently = viewModel::clearDeviceOwnerPermanently,
                         onInstallAppUpdate = viewModel::installAvailableAppUpdate,
                         onSave = viewModel::saveAdminSettings,
                         onBack = viewModel::closeAdminSettings,
@@ -264,6 +290,14 @@ private fun IfpGuardAppRoot(
                         onRedeemQrPairing = viewModel::redeemQrPairingPayload,
                         onCompleteSimpleSetup = viewModel::completeSimpleSetup,
                         onReopenUpdatePopup = viewModel::reopenAppUpdatePopup
+                    )
+                }
+                isMaintenancePaused -> {
+                    IfpMaintenancePausedScreen(
+                        uiState = uiState,
+                        onOpenNativeDesktop = onMinimizeToUseIfp,
+                        onResumeLockNow = { viewModel.resumeAppFromMaintenance() },
+                        onOpenAdmin = viewModel::openAdminPinDialog
                     )
                 }
                 uiState.config.isLocked -> {
@@ -299,10 +333,10 @@ private fun IfpGuardAppRoot(
             }
 
             val popupRelease = uiState.availableAppUpdate
-            if (popupRelease != null &&
+            val isShowingOtaDialog = popupRelease != null &&
                 popupRelease.versionCode != uiState.dismissedOtaVersionCode &&
                 !uiState.showAdminPinDialog
-            ) {
+            if (isShowingOtaDialog && popupRelease != null) {
                 AppUpdateAvailableDialog(
                     release = popupRelease,
                     isDeviceOwner = uiState.isDeviceOwner,
@@ -313,6 +347,58 @@ private fun IfpGuardAppRoot(
                     onDismissLater = viewModel::dismissAppUpdatePopup
                 )
             }
+
+            val processingState: IfpProcessingOverlayState? = when {
+                isShowingOtaDialog && uiState.isInstallingOtaUpdate -> null
+                !uiState.isLoaded -> IfpProcessingOverlayState(
+                    title = "Menyiapkan Panel IFP",
+                    subtitle = "SMK Bhakti Kencana Ciawi · Memuat sistem keamanan kelas...",
+                    badge = "MEMUAT"
+                )
+                uiState.isZeroTouchProvisioning -> IfpProcessingOverlayState(
+                    title = "Konfigurasi Otomatis Zero-Touch",
+                    subtitle = "Menyambungkan panel ke Server Sekolah & menyinkronkan data...",
+                    badge = "ZERO-TOUCH"
+                )
+                uiState.isVerifyingToken -> IfpProcessingOverlayState(
+                    title = "Memverifikasi Akses Guru",
+                    subtitle = "Memeriksa Token 6 digit / Kartu RFID dengan data sekolah...",
+                    badge = "VERIFIKASI"
+                )
+                uiState.isPairingSubmitting -> IfpProcessingOverlayState(
+                    title = "Menyandingkan Panel Kelas",
+                    subtitle = "Mengunduh kunci TOTP, daftar kelas & daftar guru dari CasaOS...",
+                    badge = "PAIRING"
+                )
+                uiState.isFetchingPairingClasses -> IfpProcessingOverlayState(
+                    title = "Mengambil Daftar Kelas",
+                    subtitle = "Menghubungi Server Sekolah CasaOS...",
+                    badge = "SERVER"
+                )
+                uiState.isRunningSyncDiagnostics -> IfpProcessingOverlayState(
+                    title = "Menjalankan Diagnosa Sinkronisasi",
+                    subtitle = "Memeriksa jalur LAN, domain sekolah & status API token...",
+                    badge = "DIAGNOSA"
+                )
+                uiState.isTestingConnection -> IfpProcessingOverlayState(
+                    title = "Menguji Koneksi Server",
+                    subtitle = "Mengecek koneksi internet & server lokal CasaOS...",
+                    badge = "KONEKSI"
+                )
+                uiState.isSyncingWithServer -> IfpProcessingOverlayState(
+                    title = "Menyinkronkan Data Sekolah",
+                    subtitle = "Memperbarui daftar guru, kelas, token & pengumuman terbaru...",
+                    badge = "SINKRONISASI"
+                )
+                uiState.isStartupSyncing -> IfpProcessingOverlayState(
+                    title = "Menarik Data Terbaru dari Admin",
+                    subtitle = "Memastikan data guru, RFID & token selalu mutakhir saat online...",
+                    badge = "AUTO-SYNC"
+                )
+                else -> null
+            }
+
+            IfpProcessingOverlay(state = processingState)
         }
     }
 }

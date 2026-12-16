@@ -77,6 +77,9 @@ class ConfigRepository(private val context: Context) {
         val DEMO_SEEDED = booleanPreferencesKey("demo_seeded_v1")
         val PENDING_SERVER_LOCK_SYNC = booleanPreferencesKey("pending_server_lock_sync")
         val LAST_KNOWN_BOOT_COUNT = intPreferencesKey("last_known_boot_count")
+        val APP_PAUSED = booleanPreferencesKey("app_paused")
+        val APP_PAUSED_UNTIL = longPreferencesKey("app_paused_until")
+        val APP_PAUSED_AT = longPreferencesKey("app_paused_at")
     }
 
     val configFlow: Flow<AppConfig> = context.ifpGuardDataStore.data.map { prefs ->
@@ -124,7 +127,10 @@ class ConfigRepository(private val context: Context) {
             schoolAnnouncement = prefs[Keys.SCHOOL_ANNOUNCEMENT]?.takeIf { it.isNotBlank() }
                 ?: DEFAULT_SCHOOL_ANNOUNCEMENT,
             pendingServerLockSync = prefs[Keys.PENDING_SERVER_LOCK_SYNC] ?: false,
-            lastKnownBootCount = prefs[Keys.LAST_KNOWN_BOOT_COUNT] ?: -1
+            lastKnownBootCount = prefs[Keys.LAST_KNOWN_BOOT_COUNT] ?: -1,
+            isAppPaused = prefs[Keys.APP_PAUSED] ?: false,
+            appPausedUntilMillis = prefs[Keys.APP_PAUSED_UNTIL] ?: 0L,
+            appPausedAtMillis = prefs[Keys.APP_PAUSED_AT] ?: 0L
         )
     }
 
@@ -518,6 +524,73 @@ class ConfigRepository(private val context: Context) {
         if (bootCount < 0) return
         context.ifpGuardDataStore.edit { prefs ->
             prefs[Keys.LAST_KNOWN_BOOT_COUNT] = bootCount
+        }
+    }
+
+    suspend fun setAppPaused(durationMinutes: Int) {
+        val now = System.currentTimeMillis()
+        val until = if (durationMinutes > 0) now + durationMinutes * 60_000L else 0L
+        context.ifpGuardDataStore.edit { prefs ->
+            prefs[Keys.APP_PAUSED] = true
+            prefs[Keys.APP_PAUSED_AT] = now
+            prefs[Keys.APP_PAUSED_UNTIL] = until
+            prefs[Keys.PENDING_SERVER_LOCK_SYNC] = false
+        }
+    }
+
+    suspend fun clearAppPaused() {
+        context.ifpGuardDataStore.edit { prefs ->
+            prefs[Keys.APP_PAUSED] = false
+            prefs[Keys.APP_PAUSED_AT] = 0L
+            prefs[Keys.APP_PAUSED_UNTIL] = 0L
+        }
+    }
+
+    suspend fun applyZeroTouchProvisioning(
+        serverUrl: String,
+        apiToken: String,
+        roomName: String,
+        deviceId: String? = null,
+        adminPin: String? = null
+    ) {
+        val cleanUrl = serverUrl.trim().trimEnd('/')
+        val cleanToken = apiToken.trim()
+        val cleanRoom = roomName.trim().ifBlank { "X Farmasi 1" }
+        val derivedId = deviceId?.trim()?.takeIf { it.isNotBlank() }?.let { deriveDeviceIdFromClassName(it) }
+            ?: deriveDeviceIdFromClassName(cleanRoom)
+        val cleanPin = adminPin?.filter { it.isDigit() }?.takeIf { it.length >= 4 }
+
+        context.ifpGuardDataStore.edit { prefs ->
+            prefs[Keys.SETUP_COMPLETE] = true
+            prefs[Keys.ROLE] = AppRole.IFP.name
+            prefs[Keys.DEVICE_ID] = derivedId
+            prefs[Keys.ROOM_NAME] = cleanRoom
+            if (cleanUrl.isNotBlank()) {
+                prefs[Keys.CASAOS_URL] = cleanUrl
+            }
+            if (cleanToken.isNotBlank()) {
+                prefs[Keys.CASAOS_API_TOKEN] = cleanToken
+            }
+            if (cleanPin != null) {
+                val hashed = PinHasher.hashPin(cleanPin)
+                prefs[Keys.ADMIN_PIN_SALT] = hashed.saltHex
+                prefs[Keys.ADMIN_PIN_HASH] = hashed.hashHex
+            }
+            prefs[Keys.IS_LOCKED] = true
+            prefs[Keys.UNLOCK_EXPIRES_AT] = 0L
+            prefs[Keys.ACTIVE_TEACHER_NAME] = ""
+            prefs[Keys.FAILED_ATTEMPTS] = 0
+            prefs[Keys.COOLDOWN_UNTIL] = 0L
+            prefs[Keys.APP_PAUSED] = false
+            prefs[Keys.APP_PAUSED_AT] = 0L
+            prefs[Keys.APP_PAUSED_UNTIL] = 0L
+            prefs[Keys.PENDING_SERVER_LOCK_SYNC] = false
+
+            val currentClasses = decodeClasses(prefs[Keys.CLASSES_JSON]).toMutableList()
+            if (currentClasses.none { it.id == derivedId }) {
+                currentClasses.add(0, ClassRoomEntry(id = derivedId, name = cleanRoom))
+                prefs[Keys.CLASSES_JSON] = classesAdapter.toJson(currentClasses)
+            }
         }
     }
 

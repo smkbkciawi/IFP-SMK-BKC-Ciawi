@@ -32,17 +32,24 @@ class OtaInstallResultReceiver : BroadcastReceiver() {
                         val repo = ConfigRepository(appContext)
                         val cfg = repo.getCurrentConfig()
                         if (cfg.isSetupComplete && cfg.role == AppRole.IFP) {
-                            repo.lockScreen(pendingServerSync = false)
-                            KioskController.syncKioskState(
-                                context = appContext,
-                                isIfpRole = true,
-                                isLocked = true
-                            )
-                            val launch = Intent(appContext, MainActivity::class.java).apply {
-                                this.action = MainActivity.ACTION_LOCK_NOW
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            if (cfg.isMaintenancePausedNow()) {
+                                KioskController.setHomeLauncherActive(appContext, enabled = false)
+                            } else {
+                                if (cfg.isAppPaused) {
+                                    repo.clearAppPaused()
+                                }
+                                repo.lockScreen(pendingServerSync = false)
+                                KioskController.syncKioskState(
+                                    context = appContext,
+                                    isIfpRole = true,
+                                    isLocked = true
+                                )
+                                val launch = Intent(appContext, MainActivity::class.java).apply {
+                                    this.action = MainActivity.ACTION_LOCK_NOW
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                }
+                                runCatching { appContext.startActivity(launch) }
                             }
-                            runCatching { appContext.startActivity(launch) }
                         }
                     } finally {
                         pendingResult.finish()

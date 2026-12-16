@@ -114,6 +114,22 @@ object KioskController {
     }
 
     /**
+     * Releases all Device Owner restrictions and permanently relinquishes Device Owner status
+     * so IT Admin can cleanly uninstall the APK or send the Hisense panel for factory repair.
+     */
+    @Suppress("DEPRECATION")
+    fun clearDeviceOwnerForUninstall(context: Context): Boolean {
+        releaseHardenedPoliciesForMaintenance(context)
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            ?: return false
+        if (!dpm.isDeviceOwnerApp(context.packageName)) return true
+        return runCatching {
+            dpm.clearDeviceOwnerApp(context.packageName)
+            !dpm.isDeviceOwnerApp(context.packageName)
+        }.getOrDefault(false)
+    }
+
+    /**
      * Controls the IFP Home Launcher alias:
      * - When enabled (IFP locked or booting): enables HOME alias and, if Device Owner,
      *   registers it as the persistent Home activity so Android 13 boots straight into the lock screen.
@@ -167,7 +183,12 @@ object KioskController {
      * - IFP unlocked: Device Owner hardening stays active, Home Launcher temporarily yielded so
      *   teachers can use Whiteboard/Browser/PPT smoothly.
      */
-    fun syncKioskState(context: Context, isIfpRole: Boolean, isLocked: Boolean) {
+    fun syncKioskState(
+        context: Context,
+        isIfpRole: Boolean,
+        isLocked: Boolean,
+        isAppPaused: Boolean = false
+    ) {
         if (!isIfpRole) {
             setHomeLauncherActive(context, enabled = false)
             return
@@ -175,7 +196,7 @@ object KioskController {
         if (isDeviceOwner(context)) {
             applyHardenedDeviceOwnerPolicies(context)
         }
-        setHomeLauncherActive(context, enabled = isLocked)
+        setHomeLauncherActive(context, enabled = isLocked && !isAppPaused)
     }
 
     fun engageLockTask(activity: Activity): Boolean {
