@@ -31,20 +31,26 @@ import androidx.compose.ui.unit.sp
 import com.example.data.ConnectionState
 import com.example.ota.OtaReleaseInfo
 import com.example.ota.OtaUpdateManager
+import com.example.ui.theme.DarkCrimsonAccent
+import com.example.ui.theme.DarkElectricBlueSoft
+import com.example.ui.theme.DarkGoldSoft
+import com.example.ui.theme.DarkInkSecondary
+import com.example.ui.theme.DarkSlateBorder
+import com.example.ui.theme.DarkSlateElevated
 import com.example.ui.theme.MonoFontFamily
 
-// SMK BKC palette (strictly zero green colors)
-private val StatusInfoBlue = Color(0xFF1554A3)
-private val StatusInfoBlueBg = Color(0xFFEAF2FC)
-private val StatusGold = Color(0xFF9A6000)
-private val StatusGoldBg = Color(0xFFFFF5D8)
-private val StatusRed = Color(0xFFB91C22)
+// SMK BKC Bootstrap-5 palette (strictly zero green colors)
+private val StatusInfoBlue = Color(0xFF2563EB)
+private val StatusInfoBlueBg = Color(0xFFDBEAFE)
+private val StatusGold = Color(0xFFB47408)
+private val StatusGoldBg = Color(0xFFFEF3C7)
+private val StatusRed = Color(0xFFDC2626)
 private val StatusRedBg = Color(0xFFFEE2E2)
 
 /**
  * Compact live Internet + CasaOS Server connection indicator pill.
  * Zero-green color coding:
- * - Info Blue: Internet active & server online (or internet active before server setup)
+ * - Royal Blue: Internet active & server online
  * - SMK Gold: Internet active, but CasaOS server currently unreachable
  * - Crimson Red: Device has no active internet connection
  */
@@ -53,30 +59,31 @@ fun InternetServerStatusPill(
     isInternetConnected: Boolean,
     connectionState: ConnectionState,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    darkMode: Boolean = false
 ) {
     val (accentColor, containerBg, icon, label) = when {
         !isInternetConnected -> Quadruple(
-            StatusRed,
-            StatusRedBg.copy(alpha = 0.92f),
+            if (darkMode) Color(0xFFFCA5A5) else StatusRed,
+            if (darkMode) DarkCrimsonAccent.copy(alpha = 0.22f) else StatusRedBg.copy(alpha = 0.94f),
             Icons.Rounded.WifiOff,
             if (compact) "Offline" else "Internet Putus"
         )
         connectionState == ConnectionState.ONLINE -> Quadruple(
-            StatusInfoBlue,
-            StatusInfoBlueBg.copy(alpha = 0.90f),
+            if (darkMode) DarkElectricBlueSoft else StatusInfoBlue,
+            if (darkMode) Color(0xFF1E3A8A).copy(alpha = 0.42f) else StatusInfoBlueBg.copy(alpha = 0.94f),
             Icons.Rounded.Wifi,
             if (compact) "Online" else "Internet Aktif · Online"
         )
         connectionState == ConnectionState.OFFLINE -> Quadruple(
-            StatusGold,
-            StatusGoldBg.copy(alpha = 0.92f),
+            if (darkMode) DarkGoldSoft else StatusGold,
+            if (darkMode) Color(0xFF78350F).copy(alpha = 0.40f) else StatusGoldBg.copy(alpha = 0.94f),
             Icons.Rounded.Wifi,
             if (compact) "Server Offline" else "Internet Aktif · Server Offline"
         )
         else -> Quadruple(
-            StatusInfoBlue,
-            StatusInfoBlueBg.copy(alpha = 0.90f),
+            if (darkMode) DarkElectricBlueSoft else StatusInfoBlue,
+            if (darkMode) Color(0xFF1E3A8A).copy(alpha = 0.42f) else StatusInfoBlueBg.copy(alpha = 0.94f),
             Icons.Rounded.Wifi,
             "Internet Aktif"
         )
@@ -86,7 +93,7 @@ fun InternetServerStatusPill(
     Surface(
         shape = shape,
         color = containerBg,
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.42f)),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = if (darkMode) 0.48f else 0.36f)),
         modifier = modifier.testTag("internet_status_pill")
     ) {
         Row(
@@ -120,33 +127,36 @@ fun InternetServerStatusPill(
 
 /**
  * Neat, unobtrusive bottom-corner version tag showing the exact identical build code
- * ("v1.xx · BKC-1xx") matched with Web Admin CasaOS. If an update is available, tapping it
- * immediately opens the Update Pop-up.
+ * ("v1.xx · BKC-1xx") matched with Web Admin CasaOS.
  */
 @Composable
 fun VersionTagBadge(
     availableUpdate: OtaReleaseInfo? = null,
     onClickUpdate: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    darkMode: Boolean = false
 ) {
     val currentTag = OtaUpdateManager.currentAppVersionTag()
     val hasUpdate = availableUpdate != null
     val shape = RoundedCornerShape(999.dp)
 
-    val bg = if (hasUpdate) {
-        StatusInfoBlueBg.copy(alpha = 0.94f)
-    } else {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+    val bg = when {
+        hasUpdate && darkMode -> Color(0xFF1E3A8A).copy(alpha = 0.55f)
+        hasUpdate -> StatusInfoBlueBg.copy(alpha = 0.94f)
+        darkMode -> DarkSlateElevated.copy(alpha = 0.85f)
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
     }
-    val borderColor = if (hasUpdate) {
-        StatusInfoBlue.copy(alpha = 0.55f)
-    } else {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    val borderColor = when {
+        hasUpdate && darkMode -> DarkElectricBlueSoft.copy(alpha = 0.65f)
+        hasUpdate -> StatusInfoBlue.copy(alpha = 0.55f)
+        darkMode -> DarkSlateBorder
+        else -> MaterialTheme.colorScheme.outlineVariant
     }
-    val textColor = if (hasUpdate) {
-        StatusInfoBlue
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+    val textColor = when {
+        hasUpdate && darkMode -> Color(0xFFBFDBFE)
+        hasUpdate -> StatusInfoBlue
+        darkMode -> DarkInkSecondary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     val clickableModifier = if (hasUpdate && onClickUpdate != null) {
@@ -171,7 +181,7 @@ fun VersionTagBadge(
             Icon(
                 imageVector = Icons.Rounded.SystemUpdate,
                 contentDescription = "Pembaruan tersedia",
-                tint = StatusInfoBlue,
+                tint = textColor,
                 modifier = Modifier.size(13.dp)
             )
         }

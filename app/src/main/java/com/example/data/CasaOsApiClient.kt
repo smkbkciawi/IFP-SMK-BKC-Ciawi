@@ -430,6 +430,20 @@ class CasaOsApiClient {
         return get(baseUrl, "/api/teacher/sync", bearerToken, TeacherSyncResponse::class.java)
     }
 
+    suspend fun fetchIfpTeacherMaterials(
+        baseUrl: String,
+        apiToken: String,
+        teacherId: String
+    ): ApiResult<TeacherMaterialsResponse> {
+        val encoded = java.net.URLEncoder.encode(teacherId.trim(), "UTF-8")
+        return get(
+            baseUrl = baseUrl,
+            path = "/api/ifp/teacher-materials?teacherId=$encoded",
+            apiToken = apiToken,
+            responseClass = TeacherMaterialsResponse::class.java
+        )
+    }
+
     private suspend fun <R> get(
         baseUrl: String,
         path: String,

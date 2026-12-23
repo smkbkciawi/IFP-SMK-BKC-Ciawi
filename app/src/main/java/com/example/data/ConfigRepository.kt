@@ -60,6 +60,7 @@ class ConfigRepository(private val context: Context) {
         val IS_LOCKED = booleanPreferencesKey("is_locked")
         val UNLOCK_EXPIRES_AT = longPreferencesKey("unlock_expires_at")
         val UNLOCK_SOURCE = stringPreferencesKey("unlock_source")
+        val ACTIVE_TEACHER_ID = stringPreferencesKey("active_teacher_id")
         val ACTIVE_TEACHER_NAME = stringPreferencesKey("active_teacher_name")
         val LOGGED_IN_TEACHER_NAME = stringPreferencesKey("logged_in_teacher_name")
         val LOGGED_IN_TEACHER_USERNAME = stringPreferencesKey("logged_in_teacher_username")
@@ -112,6 +113,7 @@ class ConfigRepository(private val context: Context) {
             isLocked = prefs[Keys.IS_LOCKED] ?: true,
             unlockExpiresAtMillis = prefs[Keys.UNLOCK_EXPIRES_AT] ?: 0L,
             unlockSource = source,
+            activeTeacherId = prefs[Keys.ACTIVE_TEACHER_ID] ?: "",
             activeTeacherName = prefs[Keys.ACTIVE_TEACHER_NAME] ?: "",
             loggedInTeacherName = prefs[Keys.LOGGED_IN_TEACHER_NAME] ?: "",
             loggedInTeacherUsername = prefs[Keys.LOGGED_IN_TEACHER_USERNAME] ?: "",
@@ -261,6 +263,7 @@ class ConfigRepository(private val context: Context) {
             prefs[Keys.ADMIN_PIN_HASH] = hashed.hashHex
             prefs[Keys.IS_LOCKED] = true
             prefs[Keys.UNLOCK_EXPIRES_AT] = 0L
+            prefs[Keys.ACTIVE_TEACHER_ID] = ""
             prefs[Keys.ACTIVE_TEACHER_NAME] = ""
             prefs[Keys.FAILED_ATTEMPTS] = 0
             prefs[Keys.COOLDOWN_UNTIL] = 0L
@@ -326,6 +329,7 @@ class ConfigRepository(private val context: Context) {
             prefs[Keys.SETUP_COMPLETE] = false
             prefs[Keys.IS_LOCKED] = true
             prefs[Keys.UNLOCK_EXPIRES_AT] = 0L
+            prefs[Keys.ACTIVE_TEACHER_ID] = ""
             prefs[Keys.ACTIVE_TEACHER_NAME] = ""
             prefs[Keys.LOGGED_IN_TEACHER_NAME] = ""
             prefs[Keys.LOGGED_IN_TEACHER_USERNAME] = ""
@@ -476,6 +480,7 @@ class ConfigRepository(private val context: Context) {
         durationMinutes: Int,
         source: UnlockSource,
         teacherName: String = "",
+        teacherId: String = "",
         customExpiresAtMillis: Long? = null
     ) {
         val now = System.currentTimeMillis()
@@ -488,6 +493,7 @@ class ConfigRepository(private val context: Context) {
             prefs[Keys.IS_LOCKED] = false
             prefs[Keys.UNLOCK_EXPIRES_AT] = expiresAt
             prefs[Keys.UNLOCK_SOURCE] = source.name
+            prefs[Keys.ACTIVE_TEACHER_ID] = teacherId.trim()
             prefs[Keys.ACTIVE_TEACHER_NAME] = teacherName.trim()
             prefs[Keys.FAILED_ATTEMPTS] = 0
             prefs[Keys.COOLDOWN_UNTIL] = 0L
@@ -507,6 +513,7 @@ class ConfigRepository(private val context: Context) {
         context.ifpGuardDataStore.edit { prefs ->
             prefs[Keys.IS_LOCKED] = true
             prefs[Keys.UNLOCK_EXPIRES_AT] = 0L
+            prefs[Keys.ACTIVE_TEACHER_ID] = ""
             prefs[Keys.ACTIVE_TEACHER_NAME] = ""
             if (pendingServerSync) {
                 prefs[Keys.PENDING_SERVER_LOCK_SYNC] = true
@@ -578,6 +585,7 @@ class ConfigRepository(private val context: Context) {
             }
             prefs[Keys.IS_LOCKED] = true
             prefs[Keys.UNLOCK_EXPIRES_AT] = 0L
+            prefs[Keys.ACTIVE_TEACHER_ID] = ""
             prefs[Keys.ACTIVE_TEACHER_NAME] = ""
             prefs[Keys.FAILED_ATTEMPTS] = 0
             prefs[Keys.COOLDOWN_UNTIL] = 0L

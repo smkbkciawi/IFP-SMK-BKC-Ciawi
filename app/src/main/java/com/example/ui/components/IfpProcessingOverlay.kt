@@ -63,14 +63,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.theme.CiawiRedSecondary
-import com.example.ui.theme.GoldOutline
+import com.example.ui.theme.GoldOutlineSubtle
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
-import com.example.ui.theme.KencanaGoldContainer
-import com.example.ui.theme.KencanaGoldOnContainer
 import com.example.ui.theme.KencanaGoldPrimary
 import com.example.ui.theme.MonoFontFamily
-import com.example.ui.theme.RoyalInfoBlue
+import com.example.ui.theme.RoyalPrimaryBlue
+import com.example.ui.theme.RoyalPrimaryContainer
+import com.example.ui.theme.RoyalPrimaryOnContainer
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -82,8 +82,8 @@ data class IfpProcessingOverlayState(
 
 /**
  * Animated floating pop-up waiting indicator for IFP blocking operations
- * (token/RFID verification, boot auto-sync, pairing, diagnostics, and zero-touch setup).
- * Prevents accidental double taps while giving crisp, calm visual feedback on 75" screens.
+ * (token/RFID verification, downloading teacher materials, boot auto-sync, pairing, diagnostics).
+ * Modern Bootstrap-5 crisp white card with Royal Blue, SMK Gold, and Ciawi Crimson accents.
  */
 @Composable
 fun IfpProcessingOverlay(
@@ -106,7 +106,7 @@ fun IfpProcessingOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0x6E17120C))
+                .background(Color(0x880B1220))
                 .pointerInput(Unit) {
                     detectTapGestures { /* absorb taps while processing */ }
                 }
@@ -174,27 +174,27 @@ private fun ProcessingPopupCard(
         label = "wave_phase"
     )
 
-    val cardShape = RoundedCornerShape(28.dp)
+    val cardShape = RoundedCornerShape(24.dp)
 
     Surface(
         shape = cardShape,
-        color = Color(0xFFFFFDF7),
-        border = BorderStroke(1.5.dp, GoldOutline),
+        color = Color.White,
+        border = BorderStroke(1.2.dp, GoldOutlineSubtle),
         modifier = Modifier
             .padding(horizontal = 24.dp)
             .widthIn(min = 310.dp, max = 440.dp)
             .shadow(
-                elevation = 22.dp,
+                elevation = 24.dp,
                 shape = cardShape,
-                ambientColor = Color(0xFF17120C).copy(alpha = 0.30f),
-                spotColor = Color(0xFF9A6000).copy(alpha = 0.25f)
+                ambientColor = Color(0xFF0F172A).copy(alpha = 0.30f),
+                spotColor = RoyalPrimaryBlue.copy(alpha = 0.22f)
             )
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top SMK BKC Gold + Crimson signature bar
+            // Top Royal Blue + SMK Gold + Ciawi Crimson signature bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -202,17 +202,19 @@ private fun ProcessingPopupCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .weight(0.72f)
+                        .weight(0.64f)
                         .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(KencanaGoldPrimary, Color(0xFFD49B27))
-                            )
-                        )
+                        .background(RoyalPrimaryBlue)
                 )
                 Box(
                     modifier = Modifier
-                        .weight(0.28f)
+                        .weight(0.22f)
+                        .fillMaxSize()
+                        .background(KencanaGoldPrimary)
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(0.14f)
                         .fillMaxSize()
                         .background(CiawiRedSecondary)
                 )
@@ -233,9 +235,8 @@ private fun ProcessingPopupCard(
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val outerStroke = 4.5.dp.toPx()
                         val innerStroke = 3.5.dp.toPx()
-                        val trackColor = GoldOutline.copy(alpha = 0.28f)
+                        val trackColor = GoldOutlineSubtle
 
-                        // Subtle outer guide track
                         drawArc(
                             color = trackColor,
                             startAngle = 0f,
@@ -246,13 +247,13 @@ private fun ProcessingPopupCard(
                             style = Stroke(width = outerStroke)
                         )
 
-                        // Outer rotating Kencana Gold arc
+                        // Outer rotating Royal Blue arc
                         drawArc(
                             brush = Brush.sweepGradient(
                                 colors = listOf(
-                                    KencanaGoldPrimary.copy(alpha = 0.15f),
-                                    Color(0xFFD49B27),
-                                    KencanaGoldPrimary
+                                    RoyalPrimaryBlue.copy(alpha = 0.15f),
+                                    Color(0xFF60A5FA),
+                                    RoyalPrimaryBlue
                                 )
                             ),
                             startAngle = outerAngle,
@@ -263,10 +264,10 @@ private fun ProcessingPopupCard(
                             style = Stroke(width = outerStroke, cap = StrokeCap.Round)
                         )
 
-                        // Inner counter-rotating Royal Blue + Crimson accent arc
+                        // Inner counter-rotating SMK Gold + Crimson accent arc
                         val inset = 11.dp.toPx()
                         drawArc(
-                            color = RoyalInfoBlue,
+                            color = KencanaGoldPrimary,
                             startAngle = innerAngle,
                             sweepAngle = 105f,
                             useCenter = false,
@@ -289,7 +290,7 @@ private fun ProcessingPopupCard(
                     Surface(
                         shape = CircleShape,
                         color = Color.White,
-                        border = BorderStroke(1.dp, GoldOutline.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, GoldOutlineSubtle),
                         modifier = Modifier
                             .size(56.dp)
                             .scale(emblemPulse)
@@ -313,14 +314,14 @@ private fun ProcessingPopupCard(
                 // Status badge pill
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = KencanaGoldContainer,
-                    border = BorderStroke(1.dp, KencanaGoldPrimary.copy(alpha = 0.35f))
+                    color = RoyalPrimaryContainer,
+                    border = BorderStroke(1.dp, RoyalPrimaryBlue.copy(alpha = 0.30f))
                 ) {
                     Text(
                         text = display.badge,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                         fontWeight = FontWeight.Bold,
-                        color = KencanaGoldOnContainer,
+                        color = RoyalPrimaryOnContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                 }
@@ -348,7 +349,7 @@ private fun ProcessingPopupCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.height(16.dp)
                 ) {
-                    val barColors = listOf(KencanaGoldPrimary, RoyalInfoBlue, CiawiRedSecondary)
+                    val barColors = listOf(RoyalPrimaryBlue, KencanaGoldPrimary, CiawiRedSecondary)
                     barColors.forEachIndexed { idx, color ->
                         val pulse = (sin(wavePhase - idx * 0.95f) + 1f) * 0.5f
                         val barWidth = (18f + pulse * 16f).dp

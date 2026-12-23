@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Contactless
 import androidx.compose.material.icons.rounded.GppBad
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Visibility
@@ -74,12 +75,24 @@ import com.example.R
 import com.example.data.ConnectionState
 import com.example.security.QrChallengeEngine
 import com.example.ui.IfpGuardUiState
-import com.example.ui.components.GlassBackdrop
-import com.example.ui.components.GlassCard
-import com.example.ui.components.GlassPill
+import com.example.ui.components.DarkGlassCard
+import com.example.ui.components.DarkGlassPill
+import com.example.ui.components.DarkSmartboardBackdrop
 import com.example.ui.components.InternetServerStatusPill
 import com.example.ui.components.VersionTagBadge
 import com.example.ui.components.timeAwareIndonesianGreeting
+import com.example.ui.theme.DarkCrimsonAccent
+import com.example.ui.theme.DarkElectricBlue
+import com.example.ui.theme.DarkElectricBlueSoft
+import com.example.ui.theme.DarkGoldAccent
+import com.example.ui.theme.DarkGoldSoft
+import com.example.ui.theme.DarkInkPrimary
+import com.example.ui.theme.DarkInkSecondary
+import com.example.ui.theme.DarkSlateBorder
+import com.example.ui.theme.DarkSlateBorderSoft
+import com.example.ui.theme.DarkSlateElevated
+import com.example.ui.theme.DarkSlateKey
+import com.example.ui.theme.DarkSlateSurface
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MonoFontFamily
 import java.text.SimpleDateFormat
@@ -140,7 +153,7 @@ fun IfpLockScreen(
 
     val isOnline = uiState.connectionState == ConnectionState.ONLINE
 
-    GlassBackdrop {
+    DarkSmartboardBackdrop {
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize()
         ) {
@@ -149,7 +162,6 @@ fun IfpLockScreen(
             val isXlIfp75 = isWideLandscape && maxWidth >= 1200.dp && maxHeight >= 680.dp
             val isLargeIfp = isWideLandscape && !isXlIfp75 && maxWidth >= 960.dp && maxHeight >= 580.dp
 
-            // Tailored for 75" 16:9 IFP (166.0 x 93.4 cm) across 4K/1080p densities + smaller screens
             val clockFontSize: TextUnit = when {
                 isXlIfp75 -> 112.sp
                 isLargeIfp -> 96.sp
@@ -158,11 +170,11 @@ fun IfpLockScreen(
                 else -> 68.sp
             }
             val keyHeight: Dp = when {
-                isXlIfp75 -> 76.dp
-                isLargeIfp -> 68.dp
+                isXlIfp75 -> 74.dp
+                isLargeIfp -> 66.dp
                 isCompactLandscape -> 48.dp
-                isWideLandscape -> 58.dp
-                else -> 56.dp
+                isWideLandscape -> 56.dp
+                else -> 54.dp
             }
             val slotWidth: Dp = when {
                 isXlIfp75 -> 58.dp
@@ -171,10 +183,10 @@ fun IfpLockScreen(
                 else -> 45.dp
             }
             val slotHeight: Dp = when {
-                isXlIfp75 -> 68.dp
-                isLargeIfp -> 62.dp
+                isXlIfp75 -> 66.dp
+                isLargeIfp -> 60.dp
                 isCompactLandscape -> 46.dp
-                else -> 54.dp
+                else -> 52.dp
             }
             val keyGap: Dp = when {
                 isXlIfp75 -> 12.dp
@@ -182,10 +194,10 @@ fun IfpLockScreen(
                 else -> 10.dp
             }
             val keypadCardPadding: Dp = when {
-                isXlIfp75 -> 30.dp
-                isLargeIfp -> 26.dp
+                isXlIfp75 -> 28.dp
+                isLargeIfp -> 24.dp
                 isCompactLandscape -> 16.dp
-                else -> 22.dp
+                else -> 20.dp
             }
             val keypadMaxWidth: Dp = when {
                 isXlIfp75 -> 540.dp
@@ -214,7 +226,7 @@ fun IfpLockScreen(
                         horizontalArrangement = Arrangement.spacedBy(if (isXlIfp75) 72.dp else if (isLargeIfp) 56.dp else 32.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        GlassClockBlock(
+                        DarkClockBlock(
                             greetingText = greetingText,
                             timeText = timeText,
                             dateText = dateText,
@@ -235,7 +247,7 @@ fun IfpLockScreen(
                                 .verticalScroll(rememberScrollState()),
                             contentAlignment = Alignment.Center
                         ) {
-                            GlassKeypadPanel(
+                            DarkKeypadPanel(
                                 uiState = uiState,
                                 onDigitPressed = onDigitPressed,
                                 onBackspacePressed = onBackspacePressed,
@@ -261,7 +273,7 @@ fun IfpLockScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    GlassClockBlock(
+                    DarkClockBlock(
                         greetingText = greetingText,
                         timeText = timeText,
                         dateText = dateText,
@@ -273,7 +285,7 @@ fun IfpLockScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(24.dp))
-                    GlassKeypadPanel(
+                    DarkKeypadPanel(
                         uiState = uiState,
                         onDigitPressed = onDigitPressed,
                         onBackspacePressed = onBackspacePressed,
@@ -291,7 +303,7 @@ fun IfpLockScreen(
             }
         }
 
-        // Floating Frosted Top Bar placed AFTER scrollable content so QR & Admin pills always receive taps
+        // Floating Dark Top Bar placed AFTER scrollable content so QR & Admin pills always receive taps
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -300,7 +312,7 @@ fun IfpLockScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            GlassPill(
+            DarkGlassPill(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 Row(
@@ -315,7 +327,7 @@ fun IfpLockScreen(
                     Text(
                         text = stringResource(R.string.school_full_name),
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = DarkInkPrimary
                     )
                     Box(
                         modifier = Modifier
@@ -323,9 +335,9 @@ fun IfpLockScreen(
                             .clip(CircleShape)
                             .background(
                                 when {
-                                    !uiState.isInternetConnected -> MaterialTheme.colorScheme.error
-                                    isOnline -> MaterialTheme.colorScheme.tertiary
-                                    else -> MaterialTheme.colorScheme.primary
+                                    !uiState.isInternetConnected -> DarkCrimsonAccent
+                                    isOnline -> DarkElectricBlueSoft
+                                    else -> DarkGoldAccent
                                 }
                             )
                     )
@@ -337,8 +349,8 @@ fun IfpLockScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (uiState.qrPayload.isNotBlank()) {
-                    GlassPill(
-                        tint = MaterialTheme.colorScheme.primary,
+                    DarkGlassPill(
+                        tint = DarkElectricBlue,
                         onClick = { showQrDialog = true },
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier
@@ -352,19 +364,19 @@ fun IfpLockScreen(
                             Icon(
                                 imageVector = Icons.Rounded.QrCode2,
                                 contentDescription = "Tampilkan QR",
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = DarkElectricBlueSoft,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "QR",
+                                text = "Scan QR",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = DarkInkPrimary
                             )
                         }
                     }
                 }
 
-                GlassPill(
+                DarkGlassPill(
                     onClick = onOpenAdmin,
                     contentPadding = PaddingValues(11.dp),
                     modifier = Modifier
@@ -374,14 +386,14 @@ fun IfpLockScreen(
                     Icon(
                         imageVector = Icons.Rounded.AdminPanelSettings,
                         contentDescription = stringResource(R.string.cd_admin_settings),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = DarkInkSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
             }
         }
 
-        // Unobtrusive bottom overlay: Internet/Server status (left) + Identical Version Code (bottom-right corner)
+        // Unobtrusive bottom overlay: Internet/Server status (left) + Identical Version Code (bottom-right)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -392,11 +404,13 @@ fun IfpLockScreen(
         ) {
             InternetServerStatusPill(
                 isInternetConnected = uiState.isInternetConnected,
-                connectionState = uiState.connectionState
+                connectionState = uiState.connectionState,
+                darkMode = true
             )
             VersionTagBadge(
                 availableUpdate = uiState.availableAppUpdate,
-                onClickUpdate = onReopenUpdatePopup
+                onClickUpdate = onReopenUpdatePopup,
+                darkMode = true
             )
         }
     }
@@ -404,10 +418,12 @@ fun IfpLockScreen(
     if (showQrDialog && qrBitmap != null) {
         AlertDialog(
             onDismissRequest = { showQrDialog = false },
+            containerColor = Color.White,
             title = {
                 Text(
                     text = "Scan QR · ${uiState.config.roomName}",
-                    style = MaterialTheme.typography.titleLarge
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             },
             text = {
@@ -419,7 +435,8 @@ fun IfpLockScreen(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = Color.White,
-                        modifier = Modifier.size(220.dp)
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.size(224.dp)
                     ) {
                         Image(
                             bitmap = qrBitmap,
@@ -436,9 +453,9 @@ fun IfpLockScreen(
                     )
                     Text(
                         text = if (uiState.config.telegramBotUsername.isNotBlank()) {
-                            "Scan lewat kamera HP (Telegram) atau Mode Guru"
+                            "Scan lewat kamera HP (Telegram) atau Portal Guru (/guru)"
                         } else {
-                            "Scan lewat aplikasi IFP SMK BKC Ciawi Mode Guru"
+                            "Scan lewat Portal Guru (/guru) atau aplikasi Mode Guru"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -456,16 +473,17 @@ fun IfpLockScreen(
 
     // High-visibility Student Tamper / Mischief Warning Pop-up on IFP Screen
     uiState.tamperWarning?.let { warning ->
-        val accentColor = if (warning.isSevere) MaterialTheme.colorScheme.error else Color(0xFFF59E0B)
+        val accentColor = if (warning.isSevere) DarkCrimsonAccent else DarkGoldAccent
         val cooldownSec = uiState.cooldownRemainingSeconds
         AlertDialog(
             onDismissRequest = onDismissTamperWarning,
+            containerColor = Color.White,
             icon = {
                 Box(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(CircleShape)
-                        .background(accentColor.copy(alpha = 0.18f))
+                        .background(accentColor.copy(alpha = 0.16f))
                         .border(1.5.dp, accentColor.copy(alpha = 0.55f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
@@ -502,7 +520,7 @@ fun IfpLockScreen(
                     )
                     if (cooldownSec > 0) {
                         Surface(
-                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                            color = MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(14.dp)
                         ) {
                             Text(
@@ -517,7 +535,7 @@ fun IfpLockScreen(
                         }
                     } else if (warning.remainingAttempts > 0) {
                         Surface(
-                            color = accentColor.copy(alpha = 0.15f),
+                            color = accentColor.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(14.dp)
                         ) {
                             Text(
@@ -544,7 +562,7 @@ fun IfpLockScreen(
                         containerColor = accentColor,
                         contentColor = Color.White
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("tamper_warning_dismiss_button")
                 ) {
                     Text(if (cooldownSec > 0) "Saya Mengerti" else "Tutup Peringatan")
@@ -555,7 +573,7 @@ fun IfpLockScreen(
 }
 
 @Composable
-private fun GlassClockBlock(
+private fun DarkClockBlock(
     greetingText: String,
     timeText: String,
     dateText: String,
@@ -567,9 +585,9 @@ private fun GlassClockBlock(
     modifier: Modifier = Modifier
 ) {
     val logoSize = when {
-        isXlIfp75 -> 86.dp
-        isWide -> 70.dp
-        else -> 58.dp
+        isXlIfp75 -> 84.dp
+        isWide -> 68.dp
+        else -> 56.dp
     }
     Column(
         modifier = modifier,
@@ -581,11 +599,19 @@ private fun GlassClockBlock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.logo_smk_bkc_ciawi),
-                contentDescription = stringResource(R.string.cd_school_logo),
+            Surface(
+                shape = CircleShape,
+                color = Color.White.copy(alpha = 0.96f),
                 modifier = Modifier.size(logoSize)
-            )
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.logo_smk_bkc_ciawi),
+                    contentDescription = stringResource(R.string.cd_school_logo),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(6.dp)
+                )
+            }
             Column(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.Start
@@ -594,10 +620,10 @@ private fun GlassClockBlock(
                     text = stringResource(R.string.school_full_name),
                     style = if (isXlIfp75) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = DarkInkPrimary
                 )
-                GlassPill(
-                    tint = MaterialTheme.colorScheme.secondary,
+                DarkGlassPill(
+                    tint = DarkGoldAccent,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Row(
@@ -607,13 +633,13 @@ private fun GlassClockBlock(
                         Icon(
                             imageVector = Icons.Rounded.Lock,
                             contentDescription = stringResource(R.string.cd_lock_shield),
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(16.dp)
+                            tint = DarkGoldSoft,
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = roomName,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.secondary
+                            color = DarkGoldSoft
                         )
                     }
                 }
@@ -626,78 +652,79 @@ private fun GlassClockBlock(
             text = timeText,
             style = MaterialTheme.typography.displayLarge.copy(
                 fontSize = clockFontSize,
-                lineHeight = clockFontSize * 1.04f
+                lineHeight = clockFontSize * 1.04f,
+                fontWeight = FontWeight.Bold
             ),
-            color = MaterialTheme.colorScheme.onBackground
+            color = DarkInkPrimary
         )
 
         Text(
             text = dateText,
             style = if (isXlIfp75) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = "$greetingText · Tempel Kartu RFID Guru, Scan QR, atau masukkan token 6 digit.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = if (isWide) TextAlign.Start else TextAlign.Center
+            color = DarkInkSecondary
         )
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        GlassPill(
-            tint = MaterialTheme.colorScheme.tertiary,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        Text(
+            text = "$greetingText · Tempel Kartu RFID Guru, Scan QR, atau masukkan token 6 digit.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = DarkInkSecondary,
+            textAlign = if (isWide) TextAlign.Start else TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        DarkGlassPill(
+            tint = DarkElectricBlue,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
             modifier = Modifier.testTag("lock_rfid_ready_pill")
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Contactless,
                     contentDescription = "Pembaca Kartu RFID Aktif",
-                    tint = MaterialTheme.colorScheme.tertiary,
+                    tint = DarkElectricBlueSoft,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
                     text = "RFID 125 kHz Siap · Tempel Kartu Guru",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.tertiary
+                    color = Color(0xFFBFDBFE)
                 )
             }
         }
 
         if (announcement.isNotBlank()) {
             Spacer(modifier = Modifier.height(if (isXlIfp75) 20.dp else 14.dp))
-            GlassCard(
+            DarkGlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = if (isXlIfp75) 560.dp else 460.dp)
                     .testTag("lock_school_announcement_card"),
                 cornerRadius = 18.dp,
-                highlightAccent = MaterialTheme.colorScheme.primary,
+                highlightAccent = DarkGoldAccent,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
+                            .background(DarkGoldAccent.copy(alpha = 0.20f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Campaign,
                             contentDescription = "Info Sekolah",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
+                            tint = DarkGoldSoft,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -707,12 +734,12 @@ private fun GlassClockBlock(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 1.sp
                             ),
-                            color = MaterialTheme.colorScheme.primary
+                            color = DarkGoldSoft
                         )
                         Text(
                             text = announcement,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = DarkInkPrimary
                         )
                     }
                 }
@@ -722,21 +749,20 @@ private fun GlassClockBlock(
 }
 
 @Composable
-private fun GlassKeypadPanel(
+private fun DarkKeypadPanel(
     uiState: IfpGuardUiState,
     onDigitPressed: (String) -> Unit,
     onBackspacePressed: () -> Unit,
     onClearPressed: () -> Unit,
-    keyHeight: Dp = 58.dp,
+    keyHeight: Dp = 56.dp,
     slotWidth: Dp = 44.dp,
-    slotHeight: Dp = 54.dp,
+    slotHeight: Dp = 52.dp,
     keyGap: Dp = 10.dp,
-    cardPadding: Dp = 22.dp,
+    cardPadding: Dp = 20.dp,
     modifier: Modifier = Modifier
 ) {
     val isCooldown = uiState.cooldownRemainingSeconds > 0
     val keypadEnabled = !uiState.isVerifyingToken && !isCooldown
-    // Hide 6-digit token by default on 75" board so students in back rows cannot peek/memorize it
     var showTokenDigits by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.enteredToken.isEmpty()) {
@@ -745,10 +771,10 @@ private fun GlassKeypadPanel(
         }
     }
 
-    GlassCard(
+    DarkGlassCard(
         modifier = modifier,
-        cornerRadius = 30.dp,
-        highlightAccent = MaterialTheme.colorScheme.primary,
+        cornerRadius = 26.dp,
+        highlightAccent = DarkElectricBlue,
         contentPadding = PaddingValues(cardPadding)
     ) {
         Column(
@@ -760,11 +786,22 @@ private fun GlassKeypadPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (showTokenDigits) "Token Terlihat" else "Token Tersembunyi (Aman)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = null,
+                        tint = DarkElectricBlueSoft,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (showTokenDigits) "Token Terlihat" else "Token 6 Digit (Aman)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = DarkInkSecondary
+                    )
+                }
                 IconButton(
                     onClick = { showTokenDigits = !showTokenDigits },
                     modifier = Modifier
@@ -774,7 +811,7 @@ private fun GlassKeypadPanel(
                     Icon(
                         imageVector = if (showTokenDigits) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                         contentDescription = if (showTokenDigits) "Sembunyikan angka token" else "Tampilkan angka token",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = DarkElectricBlueSoft,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -795,24 +832,24 @@ private fun GlassKeypadPanel(
                     val isError = uiState.tokenError != null
                     val borderColor by animateColorAsState(
                         targetValue = when {
-                            isError -> MaterialTheme.colorScheme.error
-                            isFilled -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.outline
+                            isError -> DarkCrimsonAccent
+                            isFilled -> DarkElectricBlueSoft
+                            else -> DarkSlateBorder
                         },
                         animationSpec = tween(160),
                         label = "slot_border"
                     )
                     val slotBg = when {
-                        isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-                        isFilled -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.60f)
+                        isError -> DarkCrimsonAccent.copy(alpha = 0.22f)
+                        isFilled -> DarkElectricBlue.copy(alpha = 0.24f)
+                        else -> DarkSlateSurface
                     }
                     Box(
                         modifier = Modifier
                             .size(width = slotWidth, height = slotHeight)
-                            .clip(RoundedCornerShape(15.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(slotBg)
-                            .border(1.4.dp, borderColor, RoundedCornerShape(15.dp)),
+                            .border(1.4.dp, borderColor, RoundedCornerShape(14.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         if (isFilled) {
@@ -823,14 +860,14 @@ private fun GlassKeypadPanel(
                                         fontFamily = MonoFontFamily,
                                         fontWeight = FontWeight.Bold
                                     ),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = DarkInkPrimary
                                 )
                             } else {
                                 Box(
                                     modifier = Modifier
                                         .size(13.dp)
                                         .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
+                                        .background(DarkElectricBlueSoft)
                                 )
                             }
                         } else {
@@ -838,7 +875,7 @@ private fun GlassKeypadPanel(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.outline)
+                                    .background(DarkSlateBorder)
                             )
                         }
                     }
@@ -858,7 +895,7 @@ private fun GlassKeypadPanel(
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
+                            color = DarkElectricBlueSoft
                         )
                     }
                     isCooldown -> {
@@ -866,7 +903,7 @@ private fun GlassKeypadPanel(
                             text = "Tunggu ${uiState.cooldownRemainingSeconds} detik",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.error
+                            color = Color(0xFFFCA5A5)
                         )
                     }
                     uiState.tokenError != null -> {
@@ -874,7 +911,7 @@ private fun GlassKeypadPanel(
                             text = uiState.tokenError,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.error,
+                            color = Color(0xFFFCA5A5),
                             textAlign = TextAlign.Center
                         )
                     }
@@ -882,7 +919,7 @@ private fun GlassKeypadPanel(
                         Text(
                             text = "Tap Kartu RFID atau Ketik 6 Digit Token",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = DarkInkSecondary
                         )
                     }
                 }
@@ -902,7 +939,7 @@ private fun GlassKeypadPanel(
                         horizontalArrangement = Arrangement.spacedBy(keyGap)
                     ) {
                         rowDigits.forEach { digit ->
-                            GlassDigitKey(
+                            DarkDigitKey(
                                 label = digit,
                                 enabled = keypadEnabled,
                                 keyHeight = keyHeight,
@@ -918,7 +955,7 @@ private fun GlassKeypadPanel(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(keyGap)
                 ) {
-                    GlassActionKey(
+                    DarkActionKey(
                         enabled = keypadEnabled && uiState.enteredToken.isNotEmpty(),
                         keyHeight = keyHeight,
                         onClick = onClearPressed,
@@ -928,11 +965,14 @@ private fun GlassKeypadPanel(
                     ) {
                         Text(
                             text = "C",
-                            style = MaterialTheme.typography.titleLarge.copy(fontFamily = DisplayFontFamily),
-                            color = MaterialTheme.colorScheme.secondary
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = DarkGoldSoft
                         )
                     }
-                    GlassDigitKey(
+                    DarkDigitKey(
                         label = "0",
                         enabled = keypadEnabled,
                         keyHeight = keyHeight,
@@ -941,7 +981,7 @@ private fun GlassKeypadPanel(
                             .weight(1f)
                             .testTag("keypad_digit_0")
                     )
-                    GlassActionKey(
+                    DarkActionKey(
                         enabled = keypadEnabled && uiState.enteredToken.isNotEmpty(),
                         keyHeight = keyHeight,
                         onClick = onBackspacePressed,
@@ -952,7 +992,7 @@ private fun GlassKeypadPanel(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Backspace,
                             contentDescription = stringResource(R.string.cd_backspace),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = DarkInkSecondary
                         )
                     }
                 }
@@ -962,15 +1002,14 @@ private fun GlassKeypadPanel(
 }
 
 @Composable
-private fun GlassDigitKey(
+private fun DarkDigitKey(
     label: String,
     enabled: Boolean,
     keyHeight: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(18.dp)
-    val outlineColor = MaterialTheme.colorScheme.outline
+    val shape = RoundedCornerShape(16.dp)
     Box(
         modifier = modifier
             .height(keyHeight)
@@ -978,14 +1017,14 @@ private fun GlassDigitKey(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = if (enabled) 0.98f else 0.55f),
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.62f else 0.30f)
+                        DarkSlateKey.copy(alpha = if (enabled) 0.96f else 0.45f),
+                        DarkSlateElevated.copy(alpha = if (enabled) 0.96f else 0.40f)
                     )
                 )
             )
             .border(
                 width = 1.dp,
-                color = outlineColor.copy(alpha = if (enabled) 0.72f else 0.30f),
+                color = DarkSlateBorder.copy(alpha = if (enabled) 0.95f else 0.35f),
                 shape = shape
             )
             .clickable(enabled = enabled, onClick = onClick),
@@ -997,30 +1036,30 @@ private fun GlassDigitKey(
                 fontFamily = DisplayFontFamily,
                 fontWeight = FontWeight.SemiBold
             ),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f)
+            color = DarkInkPrimary.copy(alpha = if (enabled) 1f else 0.38f)
         )
     }
 }
 
 @Composable
-private fun GlassActionKey(
+private fun DarkActionKey(
     enabled: Boolean,
     keyHeight: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(16.dp)
     Box(
         modifier = modifier
             .height(keyHeight)
             .clip(shape)
             .background(
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.85f else 0.35f)
+                DarkSlateSurface.copy(alpha = if (enabled) 0.95f else 0.45f)
             )
             .border(
                 width = 1.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = if (enabled) 0.55f else 0.25f),
+                color = DarkSlateBorderSoft.copy(alpha = if (enabled) 0.95f else 0.35f),
                 shape = shape
             )
             .clickable(enabled = enabled, onClick = onClick),

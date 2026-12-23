@@ -146,6 +146,7 @@ let state = {
   teachers: [],
   classes: [],
   managedApps: [],
+  teacherMaterials: {},
   supportMessages: [],
   announcement: DEFAULT_ANN,
   offlineAlertEnabled: true,
@@ -164,8 +165,28 @@ let state = {
     otaWindowHoursWib: '15-22'
   }
 };
-const SERVER_VERSION = '3.5-mdm';
+const SERVER_VERSION = '3.6-classroom';
 const DATA_BAK_FILE = DATA_FILE + '.bak';
+const TEACHER_MATERIALS_DIR = path.join(path.dirname(DATA_FILE), 'teacher-materials');
+const MAX_TEACHER_FILE_BYTES = 50 * 1024 * 1024;
+const TEACHER_QUOTA_BYTES = 500 * 1024 * 1024;
+const MATERIAL_EXT_MIME = {
+  '.pdf': 'application/pdf',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.mp3': 'audio/mpeg',
+  '.txt': 'text/plain',
+  '.zip': 'application/zip'
+};
 const TOKEN_VAULT_KEY = crypto.createHash('sha256').update((API_TOKEN || 'bkc') + ':' + (SECRET || 'ifp') + ':tok-vault-v1').digest();
 let saveSeq = 0;
 let lastHeartbeatSaveMs = 0;
@@ -298,6 +319,111 @@ function sanitizeManagedApp(a) {
     uploadedAtMillis: Number.isFinite(Number(a.uploadedAtMillis)) ? Math.max(0, Math.floor(Number(a.uploadedAtMillis))) : Date.now()
   };
 }
+function sanitizeTeacherFolder(f) {
+  if (!f || typeof f !== 'object') return null;
+  const id = String(f.id || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+  const name = String(f.name || '').trim().slice(0, 60);
+  if (!id || !name) return null;
+  return {
+    id,
+    name,
+    createdAtMillis: Number.isFinite(Number(f.createdAtMillis)) ? Math.max(0, Math.floor(Number(f.createdAtMillis))) : 0
+  };
+}
+function sanitizeTeacherMaterialItem(m) {
+  if (!m || typeof m !== 'object') return null;
+  const id = String(m.id || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+  if (!id) return null;
+  const kind = String(m.kind || 'file') === 'link' ? 'link' : 'file';
+  const folderId = String(m.folderId || 'f_umum').trim().replace(/[^A-Za-z0-9_-]/g, '') || 'f_umum';
+  const title = String(m.title || m.fileName || 'Materi').trim().slice(0, 120) || 'Materi';
+  const fileName = kind === 'file' ? path.basename(String(m.fileName || title).trim()).slice(0, 140) : '';
+  const storedFileName = kind === 'file' ? path.basename(String(m.storedFileName || '').trim()) : '';
+  const url = kind === 'link' ? String(m.url || '').trim().slice(0, 1000) : '';
+  if (kind === 'file' && !storedFileName) return null;
+  if (kind === 'link' && !/^https?:\/\//i.test(url)) return null;
+  return {
+    id,
+    folderId,
+    kind,
+    title,
+    fileName,
+    storedFileName,
+    mimeType: String(m.mimeType || (kind === 'link' ? 'text/uri-list' : 'application/octet-stream')).trim().slice(0, 120),
+    sizeBytes: kind === 'file' && Number.isFinite(Number(m.sizeBytes)) ? Math.max(0, Math.floor(Number(m.sizeBytes))) : 0,
+    sha256: String(m.sha256 || '').trim().toLowerCase(),
+    url,
+    secretAutoClean: kind === 'file' && Boolean(m.secretAutoClean),
+    uploadedAtMillis: Number.isFinite(Number(m.uploadedAtMillis)) ? Math.max(0, Math.floor(Number(m.uploadedAtMillis))) : Date.now()
+  };
+}
+function sanitizeTeacherMaterialsMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const tid of Object.keys(raw)) {
+    const cleanTid = String(tid || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+    if (!cleanTid) continue;
+    const b = raw[tid];
+    if (!b || typeof b !== 'object') continue;
+    const folders = Array.isArray(b.folders) ? b.folders.map(sanitizeTeacherFolder).filter(Boolean) : [];
+    if (!folders.some(f => f.id === 'f_umum')) folders.unshift({ id: 'f_umum', name: 'Umum', createdAtMillis: 0 });
+    const folderIds = new Set(folders.map(f => f.id));
+    const items = (Array.isArray(b.items) ? b.items.map(sanitizeTeacherMaterialItem).filter(Boolean) : []).map(it => {
+      if (!folderIds.has(it.folderId)) it.folderId = 'f_umum';
+      return it;
+    });
+    out[cleanTid] = { folders, items };
+  }
+  return out;
+}
+function ensureTeacherBucket(teacherId) {
+  const tid = String(teacherId || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+  if (!state.teacherMaterials || typeof state.teacherMaterials !== 'object') state.teacherMaterials = {};
+  if (!state.teacherMaterials[tid]) {
+    state.teacherMaterials[tid] = { folders: [{ id: 'f_umum', name: 'Umum', createdAtMillis: 0 }], items: [] };
+  }
+  const b = state.teacherMaterials[tid];
+  if (!Array.isArray(b.folders)) b.folders = [];
+  if (!b.folders.some(f => f && f.id === 'f_umum')) b.folders.unshift({ id: 'f_umum', name: 'Umum', createdAtMillis: 0 });
+  if (!Array.isArray(b.items)) b.items = [];
+  return b;
+}
+function getTeacherUsedBytes(teacherId) {
+  const b = ensureTeacherBucket(teacherId);
+  return b.items.reduce((acc, it) => acc + (it && it.kind === 'file' ? Math.max(0, Number(it.sizeBytes || 0)) : 0), 0);
+}
+function getTeacherMaterialsPayload(teacherId, forIfp) {
+  const tid = String(teacherId || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+  const b = ensureTeacherBucket(tid);
+  const usedBytes = getTeacherUsedBytes(tid);
+  const items = b.items
+    .map(it => Object.assign({}, it, {
+      downloadPath: it.kind === 'file'
+        ? (forIfp
+          ? '/api/ifp/teacher-materials/' + encodeURIComponent(tid) + '/' + encodeURIComponent(it.id) + '/download'
+          : '/api/teacher/materials/' + encodeURIComponent(it.id) + '/download')
+        : ''
+    }))
+    .sort((a, z) => Number(z.uploadedAtMillis || 0) - Number(a.uploadedAtMillis || 0));
+  return {
+    ok: true,
+    teacherId: tid,
+    usedBytes,
+    quotaBytes: TEACHER_QUOTA_BYTES,
+    maxFileBytes: MAX_TEACHER_FILE_BYTES,
+    folders: b.folders,
+    items
+  };
+}
+function deleteTeacherMaterialDiskFile(teacherId, storedFileName) {
+  if (!teacherId || !storedFileName) return;
+  try {
+    const safeTid = String(teacherId).replace(/[^A-Za-z0-9_-]/g, '');
+    const safeFile = path.basename(String(storedFileName));
+    const fp = path.join(TEACHER_MATERIALS_DIR, safeTid, safeFile);
+    if (fs.existsSync(fp)) fs.unlinkSync(fp);
+  } catch {}
+}
 function loadStateFromFile(fp) {
   if (!fs.existsSync(fp)) return false;
   const raw = fs.readFileSync(fp, 'utf8');
@@ -308,6 +434,7 @@ function loadStateFromFile(fp) {
   state.teachers = Array.isArray(parsed.teachers) ? parsed.teachers.map(sanitizeTeacherRecord).filter(Boolean) : [];
   state.classes = Array.isArray(parsed.classes) ? parsed.classes.map(sanitizeClassRecord).filter(Boolean) : [];
   state.managedApps = Array.isArray(parsed.managedApps) ? parsed.managedApps.map(sanitizeManagedApp).filter(Boolean) : [];
+  state.teacherMaterials = sanitizeTeacherMaterialsMap(parsed.teacherMaterials);
   state.supportMessages = Array.isArray(parsed.supportMessages) ? parsed.supportMessages.slice(-200) : [];
   if (typeof parsed.announcement === 'string' && parsed.announcement.trim()) state.announcement = parsed.announcement.trim();
   if (typeof parsed.offlineAlertEnabled === 'boolean') state.offlineAlertEnabled = parsed.offlineAlertEnabled;
@@ -2348,143 +2475,311 @@ const ADMIN_HTML = [
 
 const TEACHER_HTML = [
   '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">',
-  '<meta name="theme-color" content="#9A6000"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="IFP Guru BKC">',
+  '<meta name="theme-color" content="#2563EB"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Portal Guru BKC">',
   '<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.svg">',
   '<title>Portal Guru — IFP SMK Bhakti Kencana Ciawi</title><style>',
-  ':root{--gold:#9A6000;--gold-hi:#C68400;--gold-soft:#FBF1DC;--crimson:#B91C22;--blue:#1554A3;--ink:#1C150E;--muted:#5B4E3F;--border:rgba(209,185,134,.75);--glass:rgba(255,253,248,.86)}',
-  '*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}',
-  'body{margin:0;min-height:100vh;background:radial-gradient(circle at 12% 8%,rgba(232,168,0,.28),transparent 42%),radial-gradient(circle at 90% 18%,rgba(21,84,163,.12),transparent 38%),radial-gradient(circle at 84% 88%,rgba(185,28,34,.15),transparent 45%),linear-gradient(165deg,#FFFDF7 0%,#FAF3E3 55%,#FFFBF2 100%);color:var(--ink);padding-bottom:env(safe-area-inset-bottom,16px)}',
-  '.topbar{position:sticky;top:0;z-index:20;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);background:rgba(255,252,243,.84);border-bottom:1px solid var(--border);padding:10px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px}',
-  '.brand-mini{display:flex;align-items:center;gap:10px;min-width:0}',
-  '.brand-mini img{width:34px;height:34px;border-radius:10px;box-shadow:0 3px 10px rgba(154,96,0,.22);flex-shrink:0}',
-  '.brand-t{font-size:14px;font-weight:800;line-height:1.15;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-  '.brand-s{font-size:11px;font-weight:700;color:var(--crimson)}',
-  '.pill-btn{display:inline-flex;align-items:center;gap:6px;border:1px solid rgba(21,84,163,.25);background:rgba(21,84,163,.1);color:var(--blue);padding:8px 12px;border-radius:999px;font-weight:800;font-size:12px;cursor:pointer;white-space:nowrap;min-height:38px}',
-  '.pill-btn:active{transform:scale(.97)}',
-  '.shell{max-width:540px;margin:0 auto;padding:16px 14px 44px}',
-  '.glass{background:var(--glass);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid var(--border);border-radius:26px;padding:20px;margin-bottom:14px;box-shadow:0 12px 32px rgba(122,76,0,.1),inset 0 1px 0 rgba(255,255,255,.85)}',
-  '.glass-hero{background:linear-gradient(135deg,#9A6000 0%,#B87600 58%,#7F4C00 100%);color:#FFFDF8;border:1px solid rgba(255,232,163,.45);border-radius:26px;padding:20px;margin-bottom:14px;box-shadow:0 14px 34px rgba(154,96,0,.28);position:relative;overflow:hidden}',
-  '.glass-hero::after{content:"";position:absolute;right:-30px;top:-30px;width:130px;height:130px;border-radius:50%;background:radial-gradient(circle,rgba(255,244,204,.28),transparent 70%);pointer-events:none}',
-  '.qr-cta{width:100%;display:flex;align-items:center;justify-content:center;gap:10px;background:#FFFDF7;color:#7B4B00;border:0;border-radius:18px;padding:15px 18px;font-size:16px;font-weight:900;cursor:pointer;box-shadow:0 8px 20px rgba(48,28,0,.22);min-height:54px;transition:transform .12s ease}',
-  '.qr-cta:active{transform:scale(.98)}',
-  '.card-h{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}',
-  '.card-t{font-weight:800;font-size:15px;color:var(--ink);display:flex;align-items:center;gap:8px}',
-  '.greeting-row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}',
-  '.avatar{width:46px;height:46px;border-radius:16px;background:linear-gradient(135deg,#9A6000,#C68400);color:#fff;font-weight:900;font-size:17px;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 16px rgba(154,96,0,.24);flex-shrink:0}',
-  '.status-strip{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:14px}',
-  '.stat-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:800;background:rgba(255,255,255,.88);border:1px solid var(--border);color:var(--ink)}',
-  '.dot{width:8px;height:8px;border-radius:50%;display:inline-block}',
-  '.dot-blue{background:var(--blue);box-shadow:0 0 0 3px rgba(21,84,163,.2)}.dot-red{background:var(--crimson);box-shadow:0 0 0 3px rgba(185,28,34,.2)}',
-  '.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}',
-  '.lbl{display:block;font-size:12px;font-weight:800;color:var(--muted);margin:0 0 6px;letter-spacing:.2px}',
-  'input,select{width:100%;padding:13px 14px;border:1.5px solid rgba(168,143,90,.65);border-radius:15px;font-size:15px;background:rgba(255,255,255,.95);color:var(--ink);outline:none;min-height:48px}',
-  'input:focus,select:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(154,96,0,.16)}',
-  '.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:12px 16px;border:0;border-radius:15px;cursor:pointer;font-weight:800;font-size:14px;color:#fff;background:var(--gold);min-height:48px;transition:transform .1s ease}',
+  ':root{--bg:#F4F7FB;--card:#FFFFFF;--ink:#0F172A;--muted:#64748B;--border:#E2E8F0;--primary:#2563EB;--primary-dk:#1D4ED8;--primary-soft:#DBEAFE;--gold:#B47408;--gold-soft:#FEF3C7;--danger:#DC2626;--danger-soft:#FEE2E2;--indigo:#4F46E5;--indigo-soft:#E0E7FF;--sky:#0284C7;--sky-soft:#E0F2FE;--violet:#7C3AED;--violet-soft:#EDE9FE;--rose:#E11D48;--rose-soft:#FFE4E6;--sidebar-w:276px;--radius:14px;--shadow:0 6px 22px rgba(15,23,42,.06)}',
+  '*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}',
+  'html,body{margin:0;padding:0;min-height:100vh;background:var(--bg);color:var(--ink)}',
+  'button,input,select{font-family:inherit}',
+  '.hide{display:none!important}',
+  '.svg-ic{width:18px;height:18px;flex-shrink:0;display:inline-block;vertical-align:middle}',
+  '.svg-ic-lg{width:22px;height:22px;flex-shrink:0}',
+  '.login-shell{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:radial-gradient(circle at 12% 10%,rgba(37,99,235,.14),transparent 42%),radial-gradient(circle at 88% 85%,rgba(180,116,8,.14),transparent 45%),linear-gradient(160deg,#F8FAFC 0%,#EFF6FF 55%,#F4F7FB 100%)}',
+  '.login-card{width:100%;max-width:440px;background:#fff;border:1px solid var(--border);border-radius:22px;padding:26px 24px;box-shadow:0 20px 50px rgba(15,23,42,.09)}',
+  '.login-brand{display:flex;align-items:center;gap:12px;margin-bottom:16px}',
+  '.login-brand img{width:52px;height:52px;border-radius:14px;box-shadow:0 6px 16px rgba(37,99,235,.18)}',
+  '.login-brand h1{margin:0;font-size:19px;font-weight:800;color:var(--ink)}',
+  '.login-brand p{margin:3px 0 0;font-size:12.5px;color:var(--gold);font-weight:700}',
+  '.seg{display:flex;gap:6px;margin-bottom:16px;background:#F1F5F9;padding:4px;border-radius:12px;border:1px solid var(--border)}',
+  '.seg a,.seg span{flex:1;text-align:center;text-decoration:none;padding:9px;border-radius:9px;font-weight:800;font-size:13px}',
+  '.seg .on{background:var(--primary);color:#fff;box-shadow:0 3px 10px rgba(37,99,235,.22)}.seg .off{color:var(--muted)}',
+  '.app-shell{display:flex;min-height:100vh}',
+  '.sidebar{width:var(--sidebar-w);background:#fff;border-right:1px solid var(--border);display:flex;flex-direction:column;position:fixed;top:0;bottom:0;left:0;z-index:45;transition:transform .24s ease,width .24s ease;overflow-y:auto}',
+  '.sidebar.collapsed{width:0;border-right:none;overflow:hidden}',
+  '.sb-backdrop{position:fixed;inset:0;background:rgba(15,23,42,.48);backdrop-filter:blur(3px);z-index:40}',
+  '.sb-head{padding:15px 16px 13px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px}',
+  '.sb-brand{display:flex;align-items:center;gap:10px;min-width:0}',
+  '.sb-brand img{width:38px;height:38px;border-radius:11px;box-shadow:0 3px 10px rgba(37,99,235,.16);flex-shrink:0}',
+  '.sb-brand-t{font-size:14px;font-weight:800;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+  '.sb-brand-s{font-size:11px;font-weight:700;color:var(--gold)}',
+  '.sb-profile{margin:12px 14px 6px;padding:12px;border-radius:14px;background:linear-gradient(135deg,#EFF6FF 0%,#F8FAFC 100%);border:1px solid #BFDBFE;display:flex;align-items:center;gap:11px}',
+  '.avatar-c{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,var(--primary),var(--indigo));color:#fff;font-weight:800;font-size:15px;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 4px 10px rgba(37,99,235,.25)}',
+  '.sb-sec{padding:10px 16px 5px;font-size:11px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.7px;display:flex;align-items:center;justify-content:space-between}',
+  '.sb-nav{padding:0 10px;display:flex;flex-direction:column;gap:3px}',
+  '.sb-item{width:100%;display:flex;align-items:center;gap:10px;padding:10px 12px;border:none;border-radius:11px;background:transparent;color:#334155;font-size:13.5px;font-weight:700;cursor:pointer;text-align:left;transition:background .15s,color .15s;min-height:44px}',
+  '.sb-item:hover{background:#F1F5F9;color:var(--ink)}',
+  '.sb-item.active{background:var(--primary-soft);color:var(--primary-dk)}',
+  '.sb-badge{margin-left:auto;font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;background:#F1F5F9;color:#475569}',
+  '.sb-item.active .sb-badge{background:#fff;color:var(--primary-dk)}',
+  '.sb-add-btn{border:none;background:var(--primary-soft);color:var(--primary-dk);border-radius:8px;padding:4px 9px;font-size:11px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:4px}',
+  '.sb-quota{margin:auto 14px 12px;padding:12px 13px;border-radius:13px;background:#F8FAFC;border:1px solid var(--border)}',
+  '.sb-q-top{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:800;color:var(--ink);margin-bottom:6px}',
+  '.prog{height:8px;border-radius:999px;background:#E2E8F0;overflow:hidden}',
+  '.prog-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--primary),var(--indigo));transition:width .35s ease}',
+  '.prog-fill.warn{background:linear-gradient(90deg,#D97706,#DC2626)}',
+  '.sb-foot{padding:10px 14px 16px;border-top:1px solid var(--border);display:flex;gap:8px}',
+  '.main-area{flex:1;min-width:0;margin-left:var(--sidebar-w);transition:margin-left .24s ease;display:flex;flex-direction:column;min-height:100vh}',
+  '.main-area.expanded{margin-left:0}',
+  '.topbar{position:sticky;top:0;z-index:25;background:rgba(255,255,255,.92);backdrop-filter:blur(12px);border-bottom:1px solid var(--border);padding:10px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px}',
+  '.tb-left{display:flex;align-items:center;gap:10px;min-width:0}',
+  '.icon-btn{width:42px;height:42px;border-radius:11px;border:1px solid var(--border);background:#fff;color:var(--ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}',
+  '.icon-btn:hover{background:#F1F5F9}',
+  '.tb-title{font-size:16px;font-weight:800;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+  '.tb-sub{font-size:12px;color:var(--muted);font-weight:600}',
+  '.content{width:100%;max-width:1120px;margin:0 auto;padding:18px 18px 88px}',
+  '.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);margin-bottom:16px}',
+  '.hero-card{background:linear-gradient(135deg,#1E3A8A 0%,#2563EB 60%,#3B82F6 100%);color:#fff;border:none;border-radius:18px;padding:22px;box-shadow:0 12px 30px rgba(37,99,235,.22);margin-bottom:16px;position:relative;overflow:hidden}',
+  '.hero-card::after{content:"";position:absolute;right:-35px;top:-35px;width:150px;height:150px;border-radius:999px;background:rgba(255,255,255,.09);pointer-events:none}',
+  '.hero-kicker{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.16);padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:800;letter-spacing:.3px}',
+  '.hero-h{margin:10px 0 4px;font-size:21px;font-weight:800;line-height:1.25}',
+  '.hero-p{margin:0;font-size:13px;color:rgba(255,255,255,.88);line-height:1.45}',
+  '.hero-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}',
+  '.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}',
+  '.grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}',
+  '.stat-box{background:#fff;border:1px solid var(--border);border-radius:14px;padding:14px 15px;display:flex;align-items:center;gap:12px;box-shadow:var(--shadow)}',
+  '.stat-ic{width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0}',
+  '.lbl{display:block;font-size:12px;font-weight:700;color:#475569;margin-bottom:6px}',
+  '.form-ctrl{width:100%;padding:11px 13px;border-radius:11px;border:1.5px solid #CBD5E1;background:#fff;color:var(--ink);font-size:14px;outline:none;transition:border-color .15s,box-shadow .15s}',
+  '.form-ctrl:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(37,99,235,.14)}',
+  '.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:none;border-radius:11px;padding:11px 16px;font-size:13.5px;font-weight:800;cursor:pointer;min-height:44px;transition:transform .1s,opacity .15s,background .15s;text-decoration:none}',
   '.btn:active{transform:scale(.98)}',
-  '.btn-gold{background:linear-gradient(135deg,#9A6000,#B97800);box-shadow:0 6px 16px rgba(154,96,0,.22)}',
-  '.btn-red{background:linear-gradient(135deg,#B91C22,#961318);box-shadow:0 6px 16px rgba(185,28,34,.2)}',
-  '.btn-blue{background:linear-gradient(135deg,#1554A3,#1D68C4);box-shadow:0 6px 16px rgba(21,84,163,.2)}',
-  '.btn-soft{background:rgba(91,78,63,.12);color:var(--ink);border:1px solid var(--border);box-shadow:none}',
-  '.btn-sm{padding:8px 12px;min-height:38px;font-size:12px;border-radius:12px}',
-  '.badge{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;color:#fff}',
-  '.msg{padding:12px 14px;border-radius:16px;margin-bottom:12px;background:#FEF0B5;color:#3B2300;border:1px solid #C89B2B;font-size:13px;font-weight:700;line-height:1.45}',
-  '.tip-box{padding:10px 12px;border-radius:14px;background:rgba(21,84,163,.08);border:1px solid rgba(21,84,163,.22);color:#12396B;font-size:12px;font-weight:600;line-height:1.45;margin-bottom:12px}',
-  '.hide{display:none!important}.muted{color:var(--muted);font-size:13px;line-height:1.45}',
-  '.seg{display:flex;gap:6px;margin-bottom:16px;background:rgba(235,224,200,.72);padding:5px;border-radius:16px;border:1px solid var(--border)}',
-  '.seg a,.seg span{flex:1;text-align:center;text-decoration:none;padding:10px;border-radius:12px;font-weight:800;font-size:13px}',
-  '.seg .on{background:var(--gold);color:#fff;box-shadow:0 4px 12px rgba(154,96,0,.22)}.seg .off{color:var(--muted)}',
-  '.tok-box{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:32px;font-weight:900;letter-spacing:7px;text-align:center;padding:16px 12px;background:linear-gradient(180deg,#FFFBF0,#FBF0D2);border:1.5px solid #DFC688;border-radius:18px;color:#331E00;margin:8px 0}',
-  '.prog-track{height:6px;border-radius:999px;background:rgba(154,96,0,.15);overflow:hidden;margin:8px 0}',
-  '.prog-bar{height:100%;background:linear-gradient(90deg,#9A6000,#C68400);border-radius:999px;transition:width .5s linear}',
-  '.chat-list{max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin-bottom:10px;padding:4px 0}',
-  '.bub{padding:10px 13px;border-radius:16px;font-size:13px;max-width:88%;line-height:1.4}',
-  '.bub-t{align-self:flex-end;background:#FEF0B5;border:1px solid #DFC688;color:#331E00;border-bottom-right-radius:5px}',
-  '.bub-a{align-self:flex-start;background:#EFF5FF;border:1px solid #BFD5F5;color:#0F2D5C;border-bottom-left-radius:5px}',
-  '.qr-modal{position:fixed;inset:0;z-index:100;background:rgba(18,13,8,.92);backdrop-filter:blur(8px);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:18px}',
-  '.qr-card{width:100%;max-width:420px;background:#1C1610;border:1.5px solid rgba(232,168,0,.5);border-radius:26px;padding:18px;color:#FFFDF8;box-shadow:0 20px 60px rgba(0,0,0,.55)}',
-  '.qr-view{position:relative;width:100%;aspect-ratio:1/1;border-radius:20px;overflow:hidden;background:#090705;margin:12px 0;border:2px solid rgba(232,168,0,.45)}',
+  '.btn:disabled{opacity:.55;cursor:not-allowed}',
+  '.btn-primary{background:var(--primary);color:#fff;box-shadow:0 4px 12px rgba(37,99,235,.24)}',
+  '.btn-primary:hover{background:var(--primary-dk)}',
+  '.btn-white{background:#fff;color:var(--primary-dk);box-shadow:0 4px 12px rgba(15,23,42,.12)}',
+  '.btn-gold{background:var(--gold);color:#fff;box-shadow:0 4px 12px rgba(180,116,8,.22)}',
+  '.btn-danger{background:var(--danger);color:#fff}',
+  '.btn-soft{background:var(--primary-soft);color:var(--primary-dk)}',
+  '.btn-outline{background:#fff;color:var(--ink);border:1.5px solid #CBD5E1}',
+  '.btn-outline:hover{background:#F8FAFC}',
+  '.btn-danger-soft{background:var(--danger-soft);color:var(--danger)}',
+  '.btn-sm{padding:7px 11px;font-size:12px;min-height:36px;border-radius:9px}',
+  '.btn-block{width:100%}',
+  '.pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:800}',
+  '.pill-blue{background:var(--primary-soft);color:var(--primary-dk)}',
+  '.pill-gold{background:var(--gold-soft);color:#92400E}',
+  '.pill-danger{background:var(--danger-soft);color:var(--danger)}',
+  '.pill-slate{background:#F1F5F9;color:#475569}',
+  '.toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}',
+  '.search-wrap{flex:1;min-width:210px;position:relative}',
+  '.search-wrap input{padding-left:38px}',
+  '.search-ic{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}',
+  '.chip-row{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:12px}',
+  '.chip{display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border-radius:999px;border:1.5px solid var(--border);background:#fff;color:#334155;font-size:12.5px;font-weight:700;cursor:pointer;white-space:nowrap;min-height:38px}',
+  '.chip.active{background:var(--primary);border-color:var(--primary);color:#fff}',
+  '.mat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(275px,1fr));gap:14px}',
+  '.mat-card{background:#fff;border:1px solid var(--border);border-radius:15px;padding:15px;display:flex;flex-direction:column;gap:11px;box-shadow:0 4px 14px rgba(15,23,42,.04);transition:border-color .15s,transform .15s}',
+  '.mat-card:hover{border-color:#93C5FD;transform:translateY(-1px)}',
+  '.mat-top{display:flex;align-items:flex-start;gap:12px}',
+  '.mat-ic{width:46px;height:46px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:12px;flex-shrink:0}',
+  '.mat-title{font-size:14.5px;font-weight:800;color:var(--ink);line-height:1.3;word-break:break-word}',
+  '.mat-meta{font-size:12px;color:var(--muted);margin-top:3px;word-break:break-word}',
+  '.mat-tags{display:flex;flex-wrap:wrap;gap:6px}',
+  '.mat-acts{display:flex;flex-wrap:wrap;gap:7px;margin-top:auto;padding-top:6px;border-top:1px dashed var(--border)}',
+  '.totp-card{background:linear-gradient(135deg,#0F172A 0%,#1E293B 100%);color:#fff;border-radius:18px;padding:24px;text-align:center;box-shadow:0 12px 28px rgba(15,23,42,.18)}',
+  '.totp-code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:40px;font-weight:900;letter-spacing:8px;color:#FBBF24;margin:10px 0}',
+  '.chat-box{background:#F8FAFC;border:1px solid var(--border);border-radius:14px;padding:12px;max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:9px}',
+  '.bubble{max-width:84%;padding:10px 13px;border-radius:13px;font-size:13px;line-height:1.42}',
+  '.b-me{align-self:flex-end;background:var(--primary);color:#fff;border-bottom-right-radius:4px}',
+  '.b-adm{align-self:flex-start;background:#fff;color:var(--ink);border:1px solid var(--border);border-bottom-left-radius:4px}',
+  '.b-meta{font-size:10.5px;opacity:.78;margin-bottom:3px;font-weight:700}',
+  '.modal{position:fixed;inset:0;z-index:60;background:rgba(15,23,42,.62);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px}',
+  '.modal-card{width:100%;max-width:460px;background:#fff;border-radius:18px;padding:20px;box-shadow:0 24px 60px rgba(15,23,42,.28);max-height:92vh;overflow-y:auto}',
+  '.modal-hd{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}',
+  '.modal-hd h3{margin:0;font-size:16.5px;font-weight:800;display:flex;align-items:center;gap:8px}',
+  '.qr-view{position:relative;width:100%;aspect-ratio:1/1;border-radius:16px;overflow:hidden;background:#0F172A;border:2px solid var(--primary)}',
   '.qr-view video{width:100%;height:100%;object-fit:cover;display:block}',
-  '.qr-frame{position:absolute;inset:14%;border:2px solid rgba(255,212,92,.85);border-radius:18px;box-shadow:0 0 0 999px rgba(0,0,0,.42);pointer-events:none}',
-  '.qr-laser{position:absolute;left:8%;right:8%;height:3px;background:linear-gradient(90deg,transparent,#F7B500,transparent);border-radius:999px;animation:qscan 2s ease-in-out infinite}',
+  '.qr-frame{position:absolute;inset:14%;border:2px solid #60A5FA;border-radius:16px;box-shadow:0 0 0 999px rgba(15,23,42,.42);pointer-events:none}',
+  '.qr-laser{position:absolute;left:8%;right:8%;height:3px;background:linear-gradient(90deg,transparent,#60A5FA,transparent);border-radius:999px;animation:qscan 2s ease-in-out infinite}',
   '@keyframes qscan{0%,100%{top:12%}50%{top:86%}}',
+  '.toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);background:#0F172A;color:#fff;padding:11px 18px;border-radius:999px;font-size:13px;font-weight:700;z-index:80;box-shadow:0 10px 28px rgba(15,23,42,.3);max-width:92vw;text-align:center}',
+  '.empty-box{text-align:center;padding:34px 18px;border:2px dashed #CBD5E1;border-radius:16px;background:#fff;color:var(--muted)}',
+  '.bnav{display:none;position:fixed;left:0;right:0;bottom:0;z-index:35;background:#fff;border-top:1px solid var(--border);padding:6px 8px calc(6px + env(safe-area-inset-bottom,0px));box-shadow:0 -6px 20px rgba(15,23,42,.06)}',
+  '.bnav-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;max-width:560px;margin:0 auto}',
+  '.bnav-btn{border:none;background:transparent;color:var(--muted);padding:7px 4px;border-radius:11px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;font-weight:700;cursor:pointer;min-height:48px}',
+  '.bnav-btn.active{background:var(--primary-soft);color:var(--primary-dk)}',
+  '@media(max-width:859px){.sidebar{transform:translateX(-100%);width:280px!important}.sidebar.open{transform:translateX(0)}.main-area{margin-left:0!important}.bnav{display:block}.grid-2,.grid-3{grid-template-columns:1fr}.content{padding:14px 13px 92px}}',
   '</style></head><body>',
-  '<div class="topbar"><div class="brand-mini"><img src="/icon.svg" alt="SMK BKC"><div><div class="brand-t">Portal Guru IFP</div><div class="brand-s">SMK Bhakti Kencana Ciawi · v' + SERVER_VERSION + '</div></div></div><button type="button" id="pwaInstallBtn" class="pill-btn">+ Layar Utama HP</button></div>',
-  '<div class="shell">',
-  '<div id="pwaTip" class="msg hide"></div>',
-  '<div id="gLogin" class="glass" style="margin-top:2vh;padding:24px"><div style="text-align:center;margin-bottom:14px"><img src="/icon.svg" alt="SMK BKC" width="66" height="66" style="border-radius:18px;display:inline-block;box-shadow:0 8px 22px rgba(154,96,0,.25)"><h2 style="margin:10px 0 3px;font-size:22px;font-weight:900">Portal Guru IFP</h2><div style="color:#B91C22;font-weight:800;font-size:13px">SMK Bhakti Kencana Ciawi</div></div>',
+  '<div id="gLogin" class="login-shell"><div class="login-card">',
+  '<div class="login-brand"><img src="/icon.svg" alt="SMK BKC"><div><h1>Portal Guru IFP</h1><p>SMK Bhakti Kencana Ciawi · v' + SERVER_VERSION + '</p></div></div>',
   '<div class="seg"><span class="on">Portal Guru</span><a class="off" href="/admin">Admin Sekolah</a></div>',
-  '<div class="tip-box" style="text-align:center">Guru <b>tidak perlu install APK</b> di HP. Cukup login di sini untuk <b>Scan QR Layar IFP</b>, buka kelas 1 klik, atau lihat token offline.</div>',
-  '<label class="lbl" for="gUser">Username Guru</label><div style="margin-bottom:12px"><input id="gUser" placeholder="Contoh: busiti" autocomplete="username"></div>',
-  '<label class="lbl" for="gPass">Token / Password 6 Digit</label><div class="row"><input id="gPass" type="password" placeholder="Masukkan 6 digit token dari Admin" style="flex:1;min-width:160px" autocomplete="current-password"><button type="button" class="btn btn-soft" id="gTogglePass">Lihat</button></div>',
-  '<label style="display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600;color:var(--muted);margin:6px 0 16px;cursor:pointer"><input id="gRemember" type="checkbox" checked style="width:20px;height:20px;min-height:20px">Ingat saya di HP ini (tidak perlu login ulang)</label>',
-  '<button class="btn btn-gold" style="width:100%;font-size:15px" id="gLoginBtn">Masuk Portal Guru</button><p id="gLoginErr" style="color:#B91C22;font-size:13px;font-weight:700;margin:10px 0 0;text-align:center"></p>',
-  '<div style="margin-top:16px;padding-top:14px;border-top:1px dashed var(--border);text-align:center"><button type="button" id="pwaInstallBtn2" class="btn btn-blue" style="width:100%;font-size:13px">Pasang Ikon Portal Guru di Layar Utama HP</button></div></div>',
-  '<div id="gApp" class="hide">',
-  '<div class="status-strip"><div class="stat-pill"><span id="gNetDot" class="dot dot-blue"></span><span id="gNetTxt">Terhubung ke Server</span></div><div class="stat-pill" id="gClock">--:-- WIB</div></div>',
-  '<div class="glass" style="padding:16px 18px"><div class="greeting-row" style="margin-bottom:0"><div style="display:flex;align-items:center;gap:12px;min-width:0"><div id="gAvatar" class="avatar">GR</div><div style="min-width:0"><div id="gGreet" style="font-size:12px;font-weight:800;color:var(--gold)">Selamat Mengajar</div><strong id="gName" style="font-size:17px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Guru</strong><div id="gMeta" class="muted" style="font-size:12px">SMK Bhakti Kencana Ciawi</div></div></div><div style="display:flex;gap:6px;flex-shrink:0"><button class="btn btn-soft btn-sm" id="gRefreshBtn" title="Perbarui">Sync</button><button class="btn btn-red btn-sm" id="gLogoutBtn">Keluar</button></div></div></div>',
-  '<div id="gFlash" class="msg hide"></div>',
-  '<div id="gOfflineBar" class="msg hide" style="background:#FFF3CD;color:#3B2300;border-color:#9A6000">Mode Offline: Server tidak terjangkau. Gunakan <b>Token Dinamis 6 digit</b> di bawah langsung pada keypad layar IFP!</div>',
-  '<div class="glass-hero"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px"><span style="font-size:11px;font-weight:900;letter-spacing:.8px;text-transform:uppercase;opacity:.92">Buka IFP Paling Cepat</span><span class="badge" style="background:rgba(255,255,255,.22)">1 Detik</span></div><div style="font-size:19px;font-weight:900;margin-bottom:4px">Scan QR di Layar Panel IFP</div><div style="font-size:13px;opacity:.92;margin-bottom:14px;line-height:1.4">Arahkan kamera HP ke kode QR yang tampil di layar kunci kelas — papan langsung terbuka otomatis tanpa ketik angka.</div><button type="button" class="qr-cta" id="gOpenQrBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="4" height="4"/><rect x="13" y="7" width="4" height="4"/><rect x="7" y="13" width="4" height="4"/><path d="M13 13h4v4h-4z"/></svg><span>Scan QR Layar IFP Sekarang</span></button></div>',
-  '<div class="glass"><div class="card-h"><span class="card-t">Kontrol Layar IFP Kelas</span><span id="gStatusBadges"></span></div>',
-  '<label class="lbl" for="gRoom">Pilih Kelas / Ruangan</label><select id="gRoom" style="margin-bottom:10px"></select>',
-  '<div id="gRoomInfo" class="muted" style="margin-bottom:10px">Memuat status panel...</div>',
-  '<label class="lbl" for="gDur">Durasi Buka Layar</label><select id="gDur" style="margin-bottom:10px"><option value="0" selected>Tanpa Batas — Sampai Dimatikan / Dikunci Manual (Disarankan)</option><option value="45">45 menit (1 JP)</option><option value="90">90 menit (2 JP)</option><option value="120">120 menit (2 Jam)</option></select>',
-  '<div class="tip-box">Tips nyaman mengajar: mode <b>Tanpa Batas</b> menjaga layar tetap terbuka selama jam pelajaran berlangsung (tidak memutus pelajaran).</div>',
-  '<div class="row" style="margin-bottom:0"><button class="btn btn-gold" style="flex:1" id="gUnlockBtn">Buka Layar IFP</button><button class="btn btn-red" style="flex:1" id="gLockBtn">Kunci Lagi</button></div></div>',
-  '<div class="glass"><div class="card-h"><span class="card-t">Token Dinamis Cadangan (Offline)</span><div style="display:flex;gap:6px"><button class="btn btn-soft btn-sm" id="gCopyTotp">Salin</button><button class="btn btn-soft btn-sm" id="gToggleTotp">Tampilkan</button></div></div>',
-  '<div id="gTotpCode" class="tok-box">• • • • • •</div><div class="prog-track"><div id="gTotpBar" class="prog-bar" style="width:100%"></div></div><div id="gTotpInfo" class="muted" style="text-align:center">Ketik di layar IFP bila sedang tidak ada internet (tetap aktif offline).</div></div>',
-  '<div class="glass"><div class="card-h"><span class="card-t">Bantuan Admin IT Sekolah</span><span id="gTgBadge" class="badge" style="background:#1554A3">Tersambung</span></div>',
-  '<div id="gChatList" class="chat-list"><div class="muted">Belum ada percakapan. Kirim pesan jika ada kendala IFP.</div></div>',
-  '<div class="row" style="margin-bottom:0"><input id="gChatIn" placeholder="Tulis kendala untuk Admin IT..." style="flex:1;min-width:160px"><button class="btn btn-blue" id="gChatSend">Kirim</button></div></div>',
+  '<p style="margin:0 0 14px;font-size:13px;color:#475569;line-height:1.5">Masuk dengan akun guru Anda untuk mengunggah materi ajar pribadi, scan QR layar kelas, dan mengontrol Panel IFP 75".</p>',
+  '<div style="margin-bottom:12px"><label class="lbl" for="gUser">Username atau Nama Guru</label><input id="gUser" class="form-ctrl" autocomplete="username" placeholder="contoh: pakbudi"></div>',
+  '<div style="margin-bottom:10px"><label class="lbl" for="gPass">Token / Password Guru (6 digit)</label><div style="display:flex;gap:8px"><input id="gPass" class="form-ctrl" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Masukkan 6 angka token guru" style="flex:1"><button type="button" class="btn btn-outline btn-sm" id="gTogglePass">Lihat</button></div></div>',
+  '<label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:#334155;margin:10px 0 16px;cursor:pointer"><input id="gRemember" type="checkbox" checked style="width:18px;height:18px;accent-color:#2563EB"> Ingat login saya di perangkat ini</label>',
+  '<button class="btn btn-primary btn-block" id="gLoginBtn" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg> Masuk Portal Guru</button>',
+  '<div id="gLoginErr" style="margin-top:10px;font-size:12.5px;font-weight:700;color:var(--danger);min-height:18px"></div>',
+  '<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:12px;color:var(--muted)">Akses cepat di HP tanpa install APK</span><button class="btn btn-soft btn-sm" id="pwaInstallBtn" type="button">Pasang Ikon HP</button></div>',
+  '<div id="pwaTip" class="hide" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:#EFF6FF;color:#1E40AF;font-size:12px;line-height:1.45"></div>',
   '</div></div>',
-  '<div id="gQrModal" class="qr-modal hide"><div class="qr-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong style="font-size:16px">Scan QR Layar Kunci IFP</strong><button type="button" class="btn btn-red btn-sm" id="gCloseQrBtn">Tutup</button></div><div class="qr-view"><video id="gQrVideo" playsinline muted autoplay></video><div class="qr-frame"><div class="qr-laser"></div></div></div><canvas id="gQrCanvas" class="hide"></canvas><div id="gQrHint" style="font-size:13px;color:#F3E5C2;text-align:center;line-height:1.45">Arahkan kamera ke QR di layar Panel IFP kelas...</div></div></div>',
+  '<div id="gApp" class="app-shell hide">',
+  '<div id="sbBackdrop" class="sb-backdrop hide"></div>',
+  '<aside id="gSidebar" class="sidebar">',
+  '<div class="sb-head"><div class="sb-brand"><img src="/icon.svg" alt="BKC"><div><div class="sb-brand-t">Portal Guru IFP</div><div class="sb-brand-s">SMK BKC Ciawi</div></div></div><button class="icon-btn" id="sbCloseMobBtn" type="button" title="Tutup Sidebar" style="width:36px;height:36px"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div>',
+  '<div class="sb-profile"><div class="avatar-c" id="gAvatar">GR</div><div style="min-width:0"><div id="gName" style="font-size:14px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Guru</div><div id="gMeta" style="font-size:11.5px;color:var(--muted);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">@guru</div></div></div>',
+  '<div class="sb-sec">Menu Utama</div>',
+  '<nav class="sb-nav">',
+  '<button class="sb-item active" data-tab="home" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg> Beranda &amp; Kontrol IFP</button>',
+  '<button class="sb-item" data-tab="materials" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> Materi Saya <span class="sb-badge" id="sbTotalMat">0</span></button>',
+  '<button class="sb-item" data-tab="token" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> Token &amp; RFID</button>',
+  '<button class="sb-item" data-tab="help" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> Bantuan Admin IT</button>',
+  '</nav>',
+  '<div class="sb-sec"><span>Folder Materi</span><button class="sb-add-btn" id="sbNewFolderBtn" type="button">+ Baru</button></div>',
+  '<div class="sb-nav" id="sbFolderList"></div>',
+  '<div class="sb-quota"><div class="sb-q-top"><span>Penyimpanan Pribadi</span><span id="sbQuotaPct" style="color:var(--primary)">0%</span></div><div class="prog"><div id="sbQuotaFill" class="prog-fill" style="width:0%"></div></div><div id="sbQuotaText" style="font-size:11.5px;color:var(--muted);margin-top:6px;font-weight:600">0 MB / 500 MB terpakai</div></div>',
+  '<div class="sb-foot"><button class="btn btn-soft btn-sm" id="pwaInstallBtn2" type="button" style="flex:1">Pasang HP</button><button class="btn btn-danger-soft btn-sm" id="gLogoutBtn" type="button" style="flex:1">Keluar</button></div>',
+  '</aside>',
+  '<div id="gMain" class="main-area">',
+  '<header class="topbar"><div class="tb-left"><button class="icon-btn" id="sbToggleBtn" type="button" title="Buka/Tutup Sidebar"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button><div style="min-width:0"><div class="tb-title" id="tbTitle">Beranda &amp; Kontrol IFP</div><div class="tb-sub" id="tbSub">SMK Bhakti Kencana Ciawi</div></div></div><div style="display:flex;align-items:center;gap:8px"><span id="gNetPill" class="pill pill-blue">Online</span><button class="btn btn-primary btn-sm" id="tbQuickUploadBtn" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg> Unggah</button><button class="icon-btn" id="gRefreshBtn" type="button" title="Muat Ulang Data"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button></div></header>',
+  '<main class="content">',
+  '<div id="gOfflineBar" class="hide" style="padding:11px 14px;border-radius:12px;margin-bottom:14px;background:var(--gold-soft);border:1px solid #F59E0B;color:#78350F;font-size:12.5px;font-weight:700">Mode Offline: Server tidak terjangkau. Buka tab <b>Token &amp; RFID</b> untuk melihat Token Dinamis 6 digit offline!</div>',
+  '<section id="tabHome">',
+  '<div class="hero-card"><span class="hero-kicker"><svg class="svg-ic" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg> Smart Classroom · Panel IFP 75"</span>',
+  '<h2 class="hero-h" id="heroGreet">Selamat Mengajar!</h2>',
+  '<p class="hero-p">Scan QR di layar IFP kelas untuk langsung membuka layar &amp; menampilkan folder materi pribadi Anda otomatis di papan tulis pintar.</p>',
+  '<div class="hero-actions"><button class="btn btn-white" id="gOpenQrBtn" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg> Scan QR Layar IFP</button><button class="btn" id="heroGoMatBtn" type="button" style="background:rgba(255,255,255,.16);color:#fff;border:1px solid rgba(255,255,255,.32)"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> Kelola Materi Saya</button></div></div>',
+  '<div class="grid-3" style="margin-bottom:16px">',
+  '<div class="stat-box"><div class="stat-ic" style="background:var(--primary-soft);color:var(--primary)"><svg class="svg-ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div><div><div style="font-size:11.5px;font-weight:700;color:var(--muted)">Total Materi Pribadi</div><div id="stMatCount" style="font-size:20px;font-weight:900">0</div></div></div>',
+  '<div class="stat-box"><div class="stat-ic" style="background:var(--gold-soft);color:var(--gold)"><svg class="svg-ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div><div><div style="font-size:11.5px;font-weight:700;color:var(--muted)">Folder Materi</div><div id="stFldCount" style="font-size:20px;font-weight:900">1</div></div></div>',
+  '<div class="stat-box"><div class="stat-ic" style="background:var(--indigo-soft);color:var(--indigo)"><svg class="svg-ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></div><div><div style="font-size:11.5px;font-weight:700;color:var(--muted)">Kuota Terpakai</div><div id="stQuotaShort" style="font-size:20px;font-weight:900">0 MB</div></div></div>',
+  '</div>',
+  '<div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px"><h3 style="margin:0;font-size:16px;font-weight:800;display:flex;align-items:center;gap:8px"><svg class="svg-ic" style="color:var(--primary)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg> Kontrol Layar IFP Kelas</h3><span id="gRoomBadge" class="pill pill-slate">Memuat status...</span></div>',
+  '<div class="grid-2" style="margin-bottom:14px"><div><label class="lbl" for="gRoom">Pilih Kelas / Ruangan</label><select id="gRoom" class="form-ctrl"></select></div><div><label class="lbl" for="gDur">Durasi Sesi Mengajar</label><select id="gDur" class="form-ctrl"><option value="0" selected>Tanpa Batas (kunci manual saat selesai)</option><option value="45">45 Menit (1 Jam Pelajaran)</option><option value="90">90 Menit (2 Jam Pelajaran)</option><option value="120">120 Menit</option><option value="180">180 Menit (3 Jam)</option></select></div></div>',
+  '<div style="display:flex;flex-wrap:wrap;gap:10px"><button class="btn btn-primary" id="gUnlockBtn" type="button" style="flex:1;min-width:170px"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg> Buka Layar IFP</button><button class="btn btn-danger" id="gLockBtn" type="button" style="flex:1;min-width:170px"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> Selesai &amp; Kunci</button></div>',
+  '<div id="gRoomNote" style="margin-top:10px;font-size:12.5px;color:var(--muted)"></div></div>',
+  '<div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px"><h3 style="margin:0;font-size:15.5px;font-weight:800">Materi Terbaru Anda</h3><button class="btn btn-soft btn-sm" id="seeAllMatBtn" type="button">Lihat Semua</button></div><div id="homeRecentMat"></div></div>',
+  '</section>',
+  '<section id="tabMaterials" class="hide">',
+  '<div class="card" style="padding:15px 16px"><div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px"><div><h3 id="matHeadTitle" style="margin:0;font-size:17px;font-weight:800;display:flex;align-items:center;gap:8px">Semua Materi Saya</h3><div style="font-size:12px;color:var(--muted);margin-top:2px">File Anda tampil otomatis di IFP saat Anda membuka kunci dengan akun pribadi</div></div>',
+  '<div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn btn-primary btn-sm" id="openUploadBtn" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg> Unggah File</button><button class="btn btn-outline btn-sm" id="openLinkBtn" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> Tambah Link</button><button class="btn btn-soft btn-sm" id="newFolderBtn2" type="button">+ Folder</button></div></div>',
+  '<div class="chip-row" id="matFolderChips"></div>',
+  '<div class="toolbar"><div class="search-wrap"><svg class="svg-ic search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input id="matSearch" class="form-ctrl" placeholder="Cari judul materi, nama file, atau link..."></div><div id="folderActionsWrap" class="hide" style="display:flex;gap:6px"><button class="btn btn-outline btn-sm" id="renameFolderBtn" type="button">Ubah Nama</button><button class="btn btn-danger-soft btn-sm" id="delFolderBtn" type="button">Hapus Folder</button></div></div></div>',
+  '<div id="matGridWrap"></div>',
+  '</section>',
+  '<section id="tabToken" class="hide">',
+  '<div class="totp-card"><div style="font-size:12px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;color:#93C5FD">Token Dinamis Offline (Cadangan Wi-Fi Mati)</div><div class="totp-code" id="gTotpCode">• • • • • •</div><div id="gTotpInfo" style="font-size:13px;color:#CBD5E1;font-weight:600">Menunggu sinkronisasi...</div><div class="prog" style="max-width:300px;margin:12px auto 16px;background:rgba(255,255,255,.16)"><div id="gTotpBar" class="prog-fill" style="width:100%;background:linear-gradient(90deg,#F59E0B,#FBBF24)"></div></div><div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap"><button class="btn btn-white btn-sm" id="gToggleTotp" type="button">Tampilkan Token</button><button class="btn btn-gold btn-sm" id="gCopyTotp" type="button">Salin 6 Digit</button></div></div>',
+  '<div class="card" style="margin-top:16px"><h3 style="margin:0 0 8px;font-size:15.5px;font-weight:800">Tips Membuka IFP Agar Materi Pribadi Muncul</h3><ul style="margin:0;padding-left:18px;font-size:13px;color:#475569;line-height:1.7"><li><b>Scan QR Layar IFP</b>, <b>Tap Kartu RFID</b>, atau ketik <b>Token Pribadi Guru</b> → folder &amp; materi pribadi Anda langsung tampil di papan tulis IFP.</li><li><b>Token Dinamis Offline</b> di atas tetap bisa membuka layar saat Wi-Fi mati (berjalan 100% offline di HP), namun bersifat umum tanpa menampilkan materi pribadi.</li><li>File yang dicentang <b>Rahasia</b> otomatis terhapus dari memori IFP begitu Anda menekan <b>Selesai &amp; Kunci</b>.</li></ul></div>',
+  '</section>',
+  '<section id="tabHelp" class="hide">',
+  '<div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px"><h3 style="margin:0;font-size:16px;font-weight:800">Bantuan &amp; Chat Admin IT</h3><span id="gTgBadge" class="pill pill-blue">Terhubung</span></div>',
+  '<div class="chat-box" id="gChatList"><div style="font-size:12.5px;color:var(--muted);text-align:center;padding:20px">Belum ada percakapan. Kirim laporan kendala IFP di bawah.</div></div>',
+  '<div style="display:flex;gap:8px;margin-top:12px"><input id="gChatIn" class="form-ctrl" placeholder="Tulis pesan atau kendala kelas ke Admin IT..." style="flex:1"><button class="btn btn-primary" id="gChatSend" type="button">Kirim</button></div></div>',
+  '</section>',
+  '</main></div>',
+  '<nav class="bnav"><div class="bnav-grid">',
+  '<button class="bnav-btn active" data-tab="home" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg><span>Beranda</span></button>',
+  '<button class="bnav-btn" data-tab="materials" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span>Materi</span></button>',
+  '<button class="bnav-btn" data-tab="token" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Token</span></button>',
+  '<button class="bnav-btn" data-tab="help" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Bantuan</span></button>',
+  '</div></nav></div>',
+  '<div id="upModal" class="modal hide"><div class="modal-card"><div class="modal-hd"><h3><svg class="svg-ic" style="color:var(--primary)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg> Unggah File Materi</h3><button class="icon-btn" id="closeUpModal" type="button" style="width:36px;height:36px">✕</button></div>',
+  '<div style="margin-bottom:12px"><label class="lbl" for="upFile">Pilih File (Maks. 50 MB: PDF, PPT, DOC, XLS, JPG, PNG, MP4, MP3, ZIP)</label><input id="upFile" type="file" class="form-ctrl" accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.webp,.mp4,.mp3,.txt,.zip"></div>',
+  '<div style="margin-bottom:12px"><label class="lbl" for="upTitle">Judul Materi (opsional, otomatis dari nama file)</label><input id="upTitle" class="form-ctrl" placeholder="Contoh: Modul Farmakologi Bab 3"></div>',
+  '<div style="margin-bottom:12px"><label class="lbl" for="upFolder">Simpan ke Folder</label><select id="upFolder" class="form-ctrl"></select></div>',
+  '<label style="display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border-radius:12px;background:var(--gold-soft);border:1px solid #FDE68A;margin-bottom:14px;cursor:pointer"><input id="upSecret" type="checkbox" style="width:18px;height:18px;margin-top:2px;accent-color:#B47408"><div><div style="font-size:13px;font-weight:800;color:#78350F">File Rahasia (Hapus Otomatis di IFP)</div><div style="font-size:11.5px;color:#92400E;margin-top:2px">Cocok untuk soal ujian/UTS/UAS. Cache file di IFP langsung dihapus begitu Anda mengunci layar.</div></div></label>',
+  '<div id="upProgWrap" class="hide" style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-bottom:5px"><span id="upProgLbl">Mengunggah...</span><span id="upProgPct">0%</span></div><div class="prog"><div id="upProgBar" class="prog-fill" style="width:0%"></div></div></div>',
+  '<div id="upErr" style="font-size:12.5px;font-weight:700;color:var(--danger);margin-bottom:10px"></div>',
+  '<button class="btn btn-primary btn-block" id="doUploadBtn" type="button">Mulai Unggah ke Server Sekolah</button></div></div>',
+  '<div id="lnkModal" class="modal hide"><div class="modal-card"><div class="modal-hd"><h3><svg class="svg-ic" style="color:var(--sky)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> Tambah Tautan Web (0 MB)</h3><button class="icon-btn" id="closeLnkModal" type="button" style="width:36px;height:36px">✕</button></div>',
+  '<div style="margin-bottom:12px"><label class="lbl" for="lnkTitle">Judul Tautan</label><input id="lnkTitle" class="form-ctrl" placeholder="Contoh: Video Praktikum YouTube / Slide Canva"></div>',
+  '<div style="margin-bottom:12px"><label class="lbl" for="lnkUrl">URL / Alamat Web (https://...)</label><input id="lnkUrl" class="form-ctrl" type="url" placeholder="https://www.youtube.com/watch?v=..."></div>',
+  '<div style="margin-bottom:14px"><label class="lbl" for="lnkFolder">Simpan ke Folder</label><select id="lnkFolder" class="form-ctrl"></select></div>',
+  '<div id="lnkErr" style="font-size:12.5px;font-weight:700;color:var(--danger);margin-bottom:10px"></div>',
+  '<button class="btn btn-primary btn-block" id="doAddLinkBtn" type="button">Simpan Tautan</button></div></div>',
+  '<div id="gQrModal" class="modal hide"><div class="modal-card"><div class="modal-hd"><h3>Scan QR Layar Kunci IFP</h3><button class="icon-btn" id="gCloseQrBtn" type="button" style="width:36px;height:36px">✕</button></div>',
+  '<div class="qr-view"><video id="gQrVideo" playsinline muted autoplay></video><div class="qr-frame"><div class="qr-laser"></div></div></div><canvas id="gQrCanvas" class="hide"></canvas>',
+  '<p id="gQrHint" style="font-size:12.5px;color:#475569;margin:10px 0 0;line-height:1.45;text-align:center">Arahkan kamera ke kotak QR di layar kunci Panel IFP kelas.</p></div></div>',
+  '<div id="gToast" class="toast hide"></div>',
   '<script>',
   'const $=id=>document.getElementById(id);const STORE_KEY="ifp_bkc_teacher_sess";',
   'let sess=null,devs=[],clss=[],showTotp=false,rawTotp="",totpRem=0,totpPeriod=900,pollTmr=null,tickTmr=null,isOffline=false;',
   'let qrStream=null,qrScanActive=false,qrRafId=0,qrDetector=null,jsQrLoading=null;',
+  'let curTab="home",selectedFolder="ALL",matData={folders:[{id:"f_umum",name:"Umum"}],items:[],usedBytes:0,quotaBytes:524288000,maxFileBytes:52428800};',
   'function b32Dec(str){const a="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";let bits=0,val=0,out=[];for(const ch of String(str||"").toUpperCase()){const i=a.indexOf(ch);if(i<0)continue;val=(val<<5)|i;bits+=5;if(bits>=8){bits-=8;out.push((val>>>bits)&255);}}return new Uint8Array(out);}',
   'function sha1(bytes){const l=bytes.length,bl=l*8,pad=((56-((l+1)%64))+64)%64,m=new Uint8Array(l+1+pad+8);m.set(bytes);m[l]=128;const dv=new DataView(m.buffer);dv.setUint32(m.length-8,Math.floor(bl/4294967296),false);dv.setUint32(m.length-4,bl>>>0,false);let h0=1732584193,h1=4023233417,h2=2562383102,h3=271733878,h4=3285377520;const w=new Uint32Array(80);for(let o=0;o<m.length;o+=64){for(let i=0;i<16;i++)w[i]=dv.getUint32(o+i*4,false);for(let i=16;i<80;i++){const x=w[i-3]^w[i-8]^w[i-14]^w[i-16];w[i]=(x<<1)|(x>>>31);}let a=h0,b=h1,c=h2,d=h3,e=h4;for(let i=0;i<80;i++){let f,k;if(i<20){f=(b&c)|((~b)&d);k=1518500249;}else if(i<40){f=b^c^d;k=1859775393;}else if(i<60){f=(b&c)|(b&d)|(c&d);k=2400959708;}else{f=b^c^d;k=3395469782;}const t=(((a<<5)|(a>>>27))+f+e+k+w[i])>>>0;e=d;d=c;c=((b<<30)|(b>>>2))>>>0;b=a;a=t;}h0=(h0+a)>>>0;h1=(h1+b)>>>0;h2=(h2+c)>>>0;h3=(h3+d)>>>0;h4=(h4+e)>>>0;}const out=new Uint8Array(20);const ov=new DataView(out.buffer);ov.setUint32(0,h0,false);ov.setUint32(4,h1,false);ov.setUint32(8,h2,false);ov.setUint32(12,h3,false);ov.setUint32(16,h4,false);return out;}',
   'function hmacSha1(key,msg){let k=key.length>64?sha1(key):key;const bk=new Uint8Array(64);bk.set(k);const ip=new Uint8Array(64+msg.length),op=new Uint8Array(84);for(let i=0;i<64;i++){ip[i]=bk[i]^54;op[i]=bk[i]^92;}ip.set(msg,64);op.set(sha1(ip),64);return sha1(op);}',
   'function localTotp(secret,periodSec){const clean=String(secret||"").toUpperCase().replace(/[^A-Z2-7]/g,"");if(clean.length<16)return null;const p=Math.max(30,Number(periodSec||900));const nowSec=Math.floor(Date.now()/1000);const step=Math.floor(nowSec/p);const rem=p-(nowSec%p);const msg=new Uint8Array(8);const dv=new DataView(msg.buffer);dv.setUint32(0,Math.floor(step/4294967296),false);dv.setUint32(4,step>>>0,false);const h=hmacSha1(b32Dec(clean),msg);const off=h[19]&15;const bin=((h[off]&127)<<24)|((h[off+1]&255)<<16)|((h[off+2]&255)<<8)|(h[off+3]&255);return {code:String(bin%1000000).padStart(6,"0"),rem,period:p};}',
+  'function gFlash(m){const t=$("gToast");t.textContent=m;t.classList.remove("hide");clearTimeout(t._tm);t._tm=setTimeout(()=>t.classList.add("hide"),3800);}',
+  'function esc(s){return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}',
+  'function fmtBytes(b){const n=Number(b||0);if(n<1024)return n+" B";if(n<1048576)return (n/1024).toFixed(1)+" KB";return (n/1048576).toFixed(1)+" MB";}',
   'function saveSess(s,rem){try{localStorage.removeItem(STORE_KEY);sessionStorage.removeItem(STORE_KEY);if(s){(rem?localStorage:sessionStorage).setItem(STORE_KEY,JSON.stringify(s));}}catch{}}',
   'function loadSess(){try{const raw=localStorage.getItem(STORE_KEY)||sessionStorage.getItem(STORE_KEY);return raw?JSON.parse(raw):null;}catch{return null;}}',
-  'function gFlash(m){const e=$("gFlash");e.textContent=m;e.classList.remove("hide");clearTimeout(e._t);e._t=setTimeout(()=>e.classList.add("hide"),5500);}',
   'function selectedDurationMins(){const raw=$("gDur").value;if(raw===""||raw===null||raw===undefined)return 0;const n=Number(raw);return Number.isFinite(n)&&n>0?n:0;}',
-  'function getGreetingId(){const h=new Date().getHours();if(h<11)return "Selamat Pagi";if(h<15)return "Selamat Siang";if(h<18)return "Selamat Sore";return "Selamat Malam";}',
-  'function updateClock(){const el=$("gClock");if(!el)return;const now=new Date();el.textContent=now.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"})+" WIB";const gr=$("gGreet");if(gr)gr.textContent=getGreetingId()+", selamat mengajar";}',
   'function parseIfpQrPayload(raw){const t=String(raw||"").trim();if(!t)return null;const m1=t.match(/[?&]start=u_([A-Za-z0-9-]+)_(\\d+)_([0-9a-fA-F]{12,16})/);if(m1)return {deviceId:m1[1],timeSlot:Number(m1[2]),signatureHex:m1[3].toLowerCase()};const m2=t.match(/ifpguard:\\/\\/unlock\\?d=([A-Za-z0-9-]+)&s=(\\d+)&k=([0-9a-fA-F]{12,16})/);if(m2)return {deviceId:m2[1],timeSlot:Number(m2[2]),signatureHex:m2[3].toLowerCase()};return null;}',
   'async function tApi(p,opt){const h={"Content-Type":"application/json","X-Requested-With":"ifp-guru"};if(sess&&sess.token)h["Authorization"]="Bearer "+sess.token;const r=await fetch(p,Object.assign({headers:h},opt||{}));if(!r.ok){const body=await r.json().catch(()=>({}));if(r.status===401){logoutTeacher("Sesi guru habis atau token sudah diganti Admin. Silakan masuk lagi.");}const err=new Error(body.error||("HTTP "+r.status));err.status=r.status;throw err;}return r.json();}',
-  '$("gTogglePass").onclick=()=>{const i=$("gPass");const s=i.type==="password";i.type=s?"text":"password";$("gTogglePass").textContent=s?"Tutup":"Lihat";};',
-  '$("gPass").addEventListener("keydown",e=>{if(e.key==="Enter")$("gLoginBtn").click();});',
-  '$("gChatIn").addEventListener("keydown",e=>{if(e.key==="Enter")$("gChatSend").click();});',
-  '$("gToggleTotp").onclick=()=>{showTotp=!showTotp;$("gToggleTotp").textContent=showTotp?"Sembunyikan":"Tampilkan";renderTotp();};',
-  '$("gCopyTotp").onclick=()=>{if(!rawTotp)return;if(navigator.clipboard)navigator.clipboard.writeText(rawTotp).then(()=>gFlash("Token 6 digit disalin: "+rawTotp)).catch(()=>gFlash("Token: "+rawTotp));else gFlash("Token: "+rawTotp);};',
-  'function updateLocalTotp(){updateClock();if(sess&&sess.totpSecret){const lt=localTotp(sess.totpSecret,sess.totpPeriodSeconds);if(lt){rawTotp=lt.code;totpRem=lt.rem;totpPeriod=lt.period;}}renderTotp();}',
-  'function renderTotp(){$("gTotpCode").textContent=rawTotp?(showTotp?rawTotp.split("").join(" "):"• • • • • •"):"- - - - - -";const pct=totpPeriod>0?Math.max(4,Math.min(100,Math.round((totpRem/totpPeriod)*100))):100;$("gTotpBar").style.width=pct+"%";$("gTotpInfo").textContent=rawTotp?("Berganti dalam "+Math.floor(totpRem/60)+" mnt "+(totpRem%60)+" dtk · "+(isOffline?"Aktif Offline (sinkron dgn Panel IFP)":"Aman dari intipan siswa")):"Login sekali saat online agar Token Dinamis offline aktif.";}',
+  'function updateLocalTotp(){if(sess&&sess.totpSecret){const lt=localTotp(sess.totpSecret,sess.totpPeriodSeconds);if(lt){rawTotp=lt.code;totpRem=lt.rem;totpPeriod=lt.period;}}renderTotp();}',
+  'function renderTotp(){$("gTotpCode").textContent=rawTotp?(showTotp?rawTotp.split("").join(" "):"• • • • • •"):"- - - - - -";const pct=totpPeriod>0?Math.max(4,Math.min(100,Math.round((totpRem/totpPeriod)*100))):100;$("gTotpBar").style.width=pct+"%";$("gTotpInfo").textContent=rawTotp?("Berganti dalam "+Math.floor(totpRem/60)+" mnt "+(totpRem%60)+" dtk · "+(isOffline?"Aktif Offline":"Aman dari intipan siswa")):"Login sekali saat online agar Token Dinamis offline aktif.";}',
   'function normRoomKey(s){return String(s||"").trim().toUpperCase().replace(/[^A-Z0-9]+/g,"-").replace(/^-+|-+$/g,"");}',
   'function mergedRooms(){const m=new Map();const seen=new Set();const sorted=[...devs].sort((a,b)=>(b.online?1:0)-(a.online?1:0)||(Number(b.lastSeenAtMillis||0)-Number(a.lastSeenAtMillis||0)));sorted.forEach(d=>{m.set(d.deviceId,{id:d.deviceId,name:d.roomName||d.deviceId,dev:d});const k1=normRoomKey(d.deviceId);const k2=normRoomKey(d.roomName);if(k1)seen.add(k1);if(k2)seen.add(k2);});clss.forEach(c=>{const c1=normRoomKey(c.id);const c2=normRoomKey(c.name);if(!m.has(c.id)&&!seen.has(c1)&&(!c2||!seen.has(c2))){m.set(c.id,{id:c.id,name:c.name||c.id,dev:null});}});return Array.from(m.values());}',
-  'function renderNetBadge(){$("gNetDot").className="dot "+(isOffline?"dot-red":"dot-blue");$("gNetTxt").textContent=isOffline?"Offline · Token Lokal Aktif":"Terhubung ke Server";}',
-  'function renderRoomStatus(){renderNetBadge();const sel=$("gRoom").value;const rooms=mergedRooms();const item=rooms.find(r=>r.id===sel)||rooms[0];const sb=$("gStatusBadges");sb.textContent="";if(!item){$("gRoomInfo").textContent=isOffline?"Server sedang offline. Gunakan Token Dinamis 6 digit di bawah langsung di layar IFP.":"Belum ada kelas terdaftar. Hubungi Admin IT.";return;}const d=item.dev;const b1=document.createElement("span");b1.className="badge";b1.style.background=(!d||d.locked)?"#B91C22":"#1554A3";b1.textContent=(!d||d.locked)?"Terkunci":"Terbuka";sb.appendChild(b1);const b2=document.createElement("span");b2.className="badge";b2.style.marginLeft="6px";b2.style.background=(d&&d.online)?"#9A6000":"#5B4E3F";b2.textContent=(d&&d.online)?"Online":"Offline";sb.appendChild(b2);if(!d||d.locked){$("gRoomInfo").textContent="Kelas "+item.name+" sedang terkunci. Scan QR di layar atau tekan Buka Layar IFP.";}else{const rem=d.expiresAtMillis>0?Math.max(0,Math.ceil((d.expiresAtMillis-Date.now())/60000))+" mnt tersisa":"Tanpa batas (sampai dikunci / IFP dimatikan)";$("gRoomInfo").textContent="Terbuka oleh "+(d.activeTeacherName||"Guru")+" · "+rem;}}',
-  'function renderChat(msgs,tgOk){$("gTgBadge").textContent=tgOk?"Bot Telegram Aktif":"Server Lokal";$("gTgBadge").style.background=tgOk?"#1554A3":"#5B4E3F";const box=$("gChatList");box.textContent="";if(!msgs.length){const d=document.createElement("div");d.className="muted";d.textContent="Belum ada percakapan. Kirim pesan jika ada kendala IFP.";box.appendChild(d);return;}msgs.forEach(m=>{const b=document.createElement("div");b.className="bub "+(m.sender==="admin"?"bub-a":"bub-t");const h=document.createElement("div");h.style.fontWeight="800";h.style.fontSize="11px";h.style.marginBottom="3px";const tm=new Date(m.createdAtMillis||Date.now()).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});h.textContent=(m.sender==="admin"?(m.senderName||"Admin IT"):"Anda")+" · "+tm;const t=document.createElement("div");t.textContent=m.text||"";b.appendChild(h);b.appendChild(t);box.appendChild(b);});box.scrollTop=box.scrollHeight;}',
-  'async function refreshTeacher(){if(!sess)return;try{const [syncData,sup]=await Promise.all([tApi("/api/teacher/sync"),tApi("/api/support/messages")]);isOffline=false;$("gOfflineBar").classList.add("hide");devs=syncData.devices||[];clss=syncData.classes||[];if(syncData.totpSecret&&syncData.totpSecret!==sess.totpSecret){sess.totpSecret=syncData.totpSecret;sess.totpPeriodSeconds=Number(syncData.totpPeriodSeconds||sess.totpPeriodSeconds||900);saveSess(sess,true);}const sel=$("gRoom");const prev=sel.value;const rooms=mergedRooms();sel.textContent="";rooms.forEach(r=>{const o=document.createElement("option");o.value=r.id;o.textContent=r.name+" ("+r.id+")"+(r.dev&&r.dev.online?" · Online":"");sel.appendChild(o);});if(prev&&rooms.some(r=>r.id===prev))sel.value=prev;renderRoomStatus();updateLocalTotp();renderChat(sup.messages||[],Boolean(sup.telegramConnected));}catch(e){if(sess&&!(e&&e.status===401)){isOffline=!(e&&e.status);if(isOffline)$("gOfflineBar").classList.remove("hide");renderRoomStatus();updateLocalTotp();}}}',
-  'function enterPortal(s){sess=s;const nm=s.name||s.username||"Guru";$("gName").textContent=nm;$("gMeta").textContent="@"+(s.username||"guru")+" · SMK Bhakti Kencana Ciawi";const ini=nm.split(/\\s+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join("")||"GR";$("gAvatar").textContent=ini;$("gLogin").classList.add("hide");$("gApp").classList.remove("hide");updateLocalTotp();refreshTeacher();if(tickTmr)clearInterval(tickTmr);tickTmr=setInterval(updateLocalTotp,1000);if(pollTmr)clearInterval(pollTmr);pollTmr=setInterval(refreshTeacher,6000);}',
+  'function renderRoomStatus(){const np=$("gNetPill");np.textContent=isOffline?"Offline":"Online";np.className="pill "+(isOffline?"pill-danger":"pill-blue");const rooms=mergedRooms();const sel=$("gRoom").value;const item=rooms.find(r=>r.id===sel)||rooms[0];const b=$("gRoomBadge"),n=$("gRoomNote");if(!item){b.textContent="Pilih kelas";b.className="pill pill-slate";n.textContent=isOffline?"Server offline — gunakan Token Dinamis di tab Token.":"Belum ada kelas terdaftar.";return;}const d=item.dev;if(!d){b.textContent="Belum Pairing";b.className="pill pill-gold";n.textContent="Panel "+item.name+" belum melapor ke server CasaOS.";return;}if(d.locked){b.textContent="Terkunci";b.className="pill pill-danger";n.textContent="Layar IFP "+item.name+" dalam mode kunci siswa.";}else{b.textContent="Terbuka · "+(d.activeTeacherName||"Aktif");b.className="pill pill-blue";n.textContent=d.expiresAtMillis>0?("Aktif hingga "+new Date(d.expiresAtMillis).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"})+" WIB"):"Mode Tanpa Batas (kunci manual saat selesai mengajar).";}}',
+  'function renderRooms(){const prev=$("gRoom").value;const rooms=mergedRooms();$("gRoom").innerHTML=rooms.length?rooms.map(r=>"<option value=\\""+esc(r.id)+"\\">"+esc(r.name)+(r.dev?(r.dev.locked?" (Terkunci)":" (Aktif)"):"")+"</option>").join(""):"<option value=\\"\\">Belum ada daftar kelas</option>";if(prev&&rooms.some(r=>r.id===prev))$("gRoom").value=prev;renderRoomStatus();}',
+  'function renderChat(msgs,tgOk){const b=$("gTgBadge");if(tgOk){b.textContent="Telegram Admin Aktif";b.className="pill pill-blue";}else{b.textContent="Tersimpan di Web Admin";b.className="pill pill-gold";}const box=$("gChatList");if(!msgs||!msgs.length){box.innerHTML="<div style=\\"font-size:12.5px;color:#64748B;text-align:center;padding:20px\\">Belum ada percakapan. Kirim pesan kendala IFP ke Admin IT di bawah.</div>";return;}box.innerHTML=msgs.map(m=>{const isMe=m.sender==="teacher";const tm=new Date(m.createdAtMillis||Date.now()).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});return "<div class=\\"bubble "+(isMe?"b-me":"b-adm")+"\\"><div class=\\"b-meta\\">"+esc(isMe?"Anda":(m.senderName||"Admin IT"))+" · "+tm+(m.roomName?" · "+esc(m.roomName):"")+"</div><div>"+esc(m.text)+"</div></div>";}).join("");box.scrollTop=box.scrollHeight;}',
+  'function fileBadgeInfo(it){if(it.kind==="link")return {lbl:"LINK",bg:"var(--sky-soft)",fg:"var(--sky)"};const fn=String(it.fileName||"").toLowerCase();if(fn.endsWith(".pdf"))return {lbl:"PDF",bg:"var(--danger-soft)",fg:"var(--danger)"};if(fn.endsWith(".ppt")||fn.endsWith(".pptx"))return {lbl:"PPT",bg:"var(--gold-soft)",fg:"var(--gold)"};if(fn.endsWith(".doc")||fn.endsWith(".docx"))return {lbl:"DOC",bg:"var(--primary-soft)",fg:"var(--primary)"};if(fn.endsWith(".xls")||fn.endsWith(".xlsx"))return {lbl:"XLS",bg:"var(--indigo-soft)",fg:"var(--indigo)"};if(/\\.(jpg|jpeg|png|webp)$/.test(fn))return {lbl:"IMG",bg:"var(--violet-soft)",fg:"var(--violet)"};if(fn.endsWith(".mp4"))return {lbl:"VID",bg:"var(--rose-soft)",fg:"var(--rose)"};if(fn.endsWith(".mp3"))return {lbl:"AUD",bg:"var(--violet-soft)",fg:"var(--violet)"};return {lbl:"FILE",bg:"#F1F5F9",fg:"#475569"};}',
+  'function folderNameById(fid){const f=(matData.folders||[]).find(x=>x.id===fid);return f?f.name:"Umum";}',
+  'function renderMaterialsUI(){const flds=matData.folders||[{id:"f_umum",name:"Umum"}];const items=matData.items||[];const used=Number(matData.usedBytes||0),quota=Number(matData.quotaBytes||524288000);const pct=Math.min(100,Math.round((used/Math.max(1,quota))*100));$("sbTotalMat").textContent=String(items.length);$("stMatCount").textContent=String(items.length);$("stFldCount").textContent=String(flds.length);$("stQuotaShort").textContent=fmtBytes(used);$("sbQuotaPct").textContent=pct+"%";$("sbQuotaText").textContent=fmtBytes(used)+" / "+fmtBytes(quota)+" terpakai";const qf=$("sbQuotaFill");qf.style.width=pct+"%";qf.className="prog-fill"+(pct>=85?" warn":"");',
+  'const cntByFld={};for(const it of items){cntByFld[it.folderId]=(cntByFld[it.folderId]||0)+1;}',
+  '$("sbFolderList").innerHTML="<button class=\\"sb-item"+(curTab==="materials"&&selectedFolder==="ALL"?" active":"")+"\\" data-fld=\\"ALL\\" type=\\"button\\"><svg class=\\"svg-ic\\" viewBox=\\"0 0 24 24\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"2\\"><rect x=\\"3\\" y=\\"3\\" width=\\"7\\" height=\\"7\\"/><rect x=\\"14\\" y=\\"3\\" width=\\"7\\" height=\\"7\\"/><rect x=\\"14\\" y=\\"14\\" width=\\"7\\" height=\\"7\\"/><rect x=\\"3\\" y=\\"14\\" width=\\"7\\" height=\\"7\\"/></svg> Semua Folder <span class=\\"sb-badge\\">"+items.length+"</span></button>"+flds.map(f=>"<button class=\\"sb-item"+(curTab==="materials"&&selectedFolder===f.id?" active":"")+"\\" data-fld=\\""+esc(f.id)+"\\" type=\\"button\\"><svg class=\\"svg-ic\\" viewBox=\\"0 0 24 24\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"2\\"><path d=\\"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z\\"/></svg> <span style=\\"overflow:hidden;text-overflow:ellipsis;white-space:nowrap\\">"+esc(f.name)+"</span> <span class=\\"sb-badge\\">"+(cntByFld[f.id]||0)+"</span></button>").join("");',
+  '$("sbFolderList").querySelectorAll("[data-fld]").forEach(btn=>{btn.onclick=()=>{selectedFolder=btn.getAttribute("data-fld")||"ALL";switchTab("materials");closeMobileSidebar();};});',
+  'const fOpts=flds.map(f=>"<option value=\\""+esc(f.id)+"\\">"+esc(f.name)+"</option>").join("");$("upFolder").innerHTML=fOpts;$("lnkFolder").innerHTML=fOpts;if(selectedFolder!=="ALL"&&flds.some(f=>f.id===selectedFolder)){$("upFolder").value=selectedFolder;$("lnkFolder").value=selectedFolder;}',
+  '$("matFolderChips").innerHTML="<button class=\\"chip"+(selectedFolder==="ALL"?" active":"")+"\\" data-cfld=\\"ALL\\" type=\\"button\\">Semua ("+items.length+")</button>"+flds.map(f=>"<button class=\\"chip"+(selectedFolder===f.id?" active":"")+"\\" data-cfld=\\""+esc(f.id)+"\\" type=\\"button\\">"+esc(f.name)+" ("+(cntByFld[f.id]||0)+")</button>").join("");',
+  '$("matFolderChips").querySelectorAll("[data-cfld]").forEach(b=>{b.onclick=()=>{selectedFolder=b.getAttribute("data-cfld")||"ALL";renderMaterialsUI();};});',
+  'const isCustomFld=selectedFolder!=="ALL"&&selectedFolder!=="f_umum"&&flds.some(f=>f.id===selectedFolder);$("folderActionsWrap").classList.toggle("hide",!isCustomFld);',
+  '$("matHeadTitle").textContent=selectedFolder==="ALL"?"Semua Materi Saya":"Folder: "+folderNameById(selectedFolder);',
+  'const q=($("matSearch").value||"").trim().toLowerCase();',
+  'const filtered=items.filter(it=>{if(selectedFolder!=="ALL"&&it.folderId!==selectedFolder)return false;if(!q)return true;return (it.title||"").toLowerCase().includes(q)||(it.fileName||"").toLowerCase().includes(q)||(it.url||"").toLowerCase().includes(q)||folderNameById(it.folderId).toLowerCase().includes(q);});',
+  'const renderCard=it=>{const bi=fileBadgeInfo(it);const dt=new Date(it.uploadedAtMillis||Date.now()).toLocaleDateString("id-ID",{day:"2-digit",month:"short",year:"numeric"});const sub=it.kind==="link"?it.url:(fmtBytes(it.sizeBytes)+" · "+dt);return "<div class=\\"mat-card\\"><div class=\\"mat-top\\"><div class=\\"mat-ic\\" style=\\"background:"+bi.bg+";color:"+bi.fg+"\\">"+bi.lbl+"</div><div style=\\"min-width:0;flex:1\\"><div class=\\"mat-title\\">"+esc(it.title)+"</div><div class=\\"mat-meta\\">"+esc(sub)+"</div></div></div><div class=\\"mat-tags\\"><span class=\\"pill pill-slate\\">"+esc(folderNameById(it.folderId))+"</span>"+(it.secretAutoClean?"<span class=\\"pill pill-gold\\">Rahasia · Auto-Hapus IFP</span>":"")+"</div><div class=\\"mat-acts\\">"+(it.kind==="link"?"<a class=\\"btn btn-soft btn-sm\\" href=\\""+esc(it.url)+"\\" target=\\"_blank\\" rel=\\"noopener\\">Buka Link</a>":"<button class=\\"btn btn-soft btn-sm\\" data-dl=\\""+esc(it.id)+"\\" type=\\"button\\">Unduh</button>")+(it.kind==="file"?"<button class=\\"btn btn-outline btn-sm\\" data-sec=\\""+esc(it.id)+"\\" type=\\"button\\">"+(it.secretAutoClean?"Jadikan Normal":"Tandai Rahasia")+"</button>":"")+"<button class=\\"btn btn-outline btn-sm\\" data-mv=\\""+esc(it.id)+"\\" type=\\"button\\">Pindah</button><button class=\\"btn btn-danger-soft btn-sm\\" data-del=\\""+esc(it.id)+"\\" type=\\"button\\">Hapus</button></div></div>";};',
+  '$("matGridWrap").innerHTML=filtered.length?("<div class=\\"mat-grid\\">"+filtered.map(renderCard).join("")+"</div>"):"<div class=\\"empty-box\\"><div style=\\"font-size:15px;font-weight:800;color:#334155;margin-bottom:5px\\">Belum ada materi di sini</div><div style=\\"font-size:13px\\">Klik tombol <b>Unggah File</b> atau <b>Tambah Link</b> untuk menyiapkan bahan ajar yang langsung tampil di IFP kelas.</div></div>";',
+  'const recWrap=$("homeRecentMat");recWrap.innerHTML=items.length?("<div class=\\"mat-grid\\">"+items.slice(0,3).map(renderCard).join("")+"</div>"):"<div style=\\"font-size:13px;color:#64748B\\">Anda belum mengunggah materi. Buka menu <b>Materi Saya</b> untuk mulai mengunggah PDF, PPT, gambar, video, atau link YouTube/Canva.</div>";',
+  'document.querySelectorAll("[data-dl]").forEach(b=>{b.onclick=()=>downloadTeacherFile(b.getAttribute("data-dl"));});',
+  'document.querySelectorAll("[data-del]").forEach(b=>{b.onclick=()=>deleteMaterial(b.getAttribute("data-del"));});',
+  'document.querySelectorAll("[data-sec]").forEach(b=>{b.onclick=()=>toggleSecretMaterial(b.getAttribute("data-sec"));});',
+  'document.querySelectorAll("[data-mv]").forEach(b=>{b.onclick=()=>moveMaterialFolder(b.getAttribute("data-mv"));});}',
+  'async function downloadTeacherFile(mid){const it=(matData.items||[]).find(x=>x.id===mid);if(!it)return;try{const r=await fetch("/api/teacher/materials/"+encodeURIComponent(mid)+"/download",{headers:{"Authorization":"Bearer "+sess.token}});if(!r.ok)throw new Error("HTTP "+r.status);const blob=await r.blob();const u=URL.createObjectURL(blob);const a=document.createElement("a");a.href=u;a.download=it.fileName||"materi";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);}catch(e){gFlash("Gagal mengunduh file: "+(e.message||""));}}',
+  'async function deleteMaterial(mid){const it=(matData.items||[]).find(x=>x.id===mid);if(!it||!confirm("Hapus materi \\""+it.title+"\\"?"))return;try{matData=await tApi("/api/teacher/materials/"+encodeURIComponent(mid),{method:"DELETE"});renderMaterialsUI();gFlash("Materi dihapus.");}catch(e){gFlash("Gagal menghapus: "+e.message);}}',
+  'async function toggleSecretMaterial(mid){const it=(matData.items||[]).find(x=>x.id===mid);if(!it)return;try{matData=await tApi("/api/teacher/materials/"+encodeURIComponent(mid),{method:"PATCH",body:JSON.stringify({secretAutoClean:!it.secretAutoClean})});renderMaterialsUI();gFlash(it.secretAutoClean?"Status Rahasia dimatikan.":"Ditandai Rahasia (otomatis dibersihkan saat IFP dikunci).");}catch(e){gFlash("Gagal mengubah status: "+e.message);}}',
+  'async function moveMaterialFolder(mid){const it=(matData.items||[]).find(x=>x.id===mid);if(!it)return;const flds=matData.folders||[];const listTxt=flds.map((f,i)=>(i+1)+". "+f.name).join("\\n");const pick=prompt("Pindahkan \\""+it.title+"\\" ke folder nomor berapa?\\n"+listTxt,"1");if(!pick)return;const idx=parseInt(pick,10)-1;if(isNaN(idx)||!flds[idx]){gFlash("Nomor folder tidak valid.");return;}try{matData=await tApi("/api/teacher/materials/"+encodeURIComponent(mid),{method:"PATCH",body:JSON.stringify({folderId:flds[idx].id})});renderMaterialsUI();gFlash("Dipindahkan ke folder "+flds[idx].name);}catch(e){gFlash("Gagal memindahkan: "+e.message);}}',
+  'async function createNewFolder(){const name=prompt("Nama folder baru (contoh: X Farmasi 1, Materi UTS, Praktikum):","");if(!name||!name.trim())return;try{const res=await tApi("/api/teacher/folders",{method:"POST",body:JSON.stringify({name:name.trim()})});matData=res;if(res.folder&&res.folder.id)selectedFolder=res.folder.id;switchTab("materials");renderMaterialsUI();gFlash("Folder \\""+name.trim()+"\\" dibuat.");}catch(e){gFlash(e.message||"Gagal membuat folder.");}}',
+  'async function renameCurrentFolder(){if(selectedFolder==="ALL"||selectedFolder==="f_umum")return;const cur=folderNameById(selectedFolder);const next=prompt("Ubah nama folder:",cur);if(!next||!next.trim()||next.trim()===cur)return;try{matData=await tApi("/api/teacher/folders/"+encodeURIComponent(selectedFolder),{method:"PATCH",body:JSON.stringify({name:next.trim()})});renderMaterialsUI();gFlash("Nama folder diperbarui.");}catch(e){gFlash(e.message||"Gagal mengubah nama folder.");}}',
+  'async function deleteCurrentFolder(){if(selectedFolder==="ALL"||selectedFolder==="f_umum")return;const cur=folderNameById(selectedFolder);if(!confirm("Hapus folder \\""+cur+"\\"? Semua file di dalamnya akan dipindahkan ke folder Umum."))return;try{matData=await tApi("/api/teacher/folders/"+encodeURIComponent(selectedFolder),{method:"DELETE"});selectedFolder="ALL";renderMaterialsUI();gFlash("Folder dihapus, isi dipindahkan ke Umum.");}catch(e){gFlash(e.message||"Gagal menghapus folder.");}}',
+  'function openUploadModal(){$("upFile").value="";$("upTitle").value="";$("upSecret").checked=false;$("upErr").textContent="";$("upProgWrap").classList.add("hide");$("doUploadBtn").disabled=false;$("upModal").classList.remove("hide");}',
+  'function openLinkModal(){$("lnkTitle").value="";$("lnkUrl").value="";$("lnkErr").textContent="";$("lnkModal").classList.remove("hide");}',
+  'function doUploadFile(){const f=$("upFile").files&&$("upFile").files[0];$("upErr").textContent="";if(!f){$("upErr").textContent="Pilih file terlebih dahulu.";return;}if(f.size>(matData.maxFileBytes||52428800)){$("upErr").textContent="Ukuran file melebihi batas 50 MB.";return;}const btn=$("doUploadBtn");btn.disabled=true;$("upProgWrap").classList.remove("hide");$("upProgBar").style.width="0%";$("upProgPct").textContent="0%";$("upProgLbl").textContent="Mengunggah "+f.name+"...";const xhr=new XMLHttpRequest();xhr.open("POST","/api/teacher/materials/upload",true);xhr.setRequestHeader("Authorization","Bearer "+sess.token);xhr.setRequestHeader("Content-Type","application/octet-stream");xhr.setRequestHeader("X-File-Name",encodeURIComponent(f.name));xhr.setRequestHeader("X-Title",encodeURIComponent(($("upTitle").value||"").trim()));xhr.setRequestHeader("X-Folder-Id",$("upFolder").value||"f_umum");xhr.setRequestHeader("X-Secret-Clean",$("upSecret").checked?"1":"0");xhr.upload.onprogress=ev=>{if(ev.lengthComputable){const p=Math.min(100,Math.round((ev.loaded/ev.total)*100));$("upProgBar").style.width=p+"%";$("upProgPct").textContent=p+"%";}};xhr.onload=()=>{btn.disabled=false;let d=null;try{d=JSON.parse(xhr.responseText);}catch{}if(xhr.status>=200&&xhr.status<300&&d&&d.ok){matData=d;$("upModal").classList.add("hide");switchTab("materials");renderMaterialsUI();gFlash("File berhasil diunggah & siap tampil di IFP!");}else{$("upErr").textContent=(d&&d.error)||("Gagal unggah (HTTP "+xhr.status+")");}};xhr.onerror=()=>{btn.disabled=false;$("upErr").textContent="Koneksi terputus saat mengunggah file.";};xhr.send(f);}',
+  'async function doAddLink(){const title=$("lnkTitle").value.trim(),url=$("lnkUrl").value.trim(),folderId=$("lnkFolder").value||"f_umum";$("lnkErr").textContent="";if(!/^https?:\\/\\/\\S+/i.test(url)){$("lnkErr").textContent="Masukkan URL lengkap yang diawali https:// atau http://";return;}try{matData=await tApi("/api/teacher/materials/link",{method:"POST",body:JSON.stringify({title,url,folderId})});$("lnkModal").classList.add("hide");switchTab("materials");renderMaterialsUI();gFlash("Tautan materi tersimpan!");}catch(e){$("lnkErr").textContent=e.message||"Gagal menyimpan tautan.";}}',
+  'const TAB_TITLES={home:"Beranda & Kontrol IFP",materials:"Materi Ajar Pribadi",token:"Token Offline & RFID",help:"Bantuan Admin IT"};',
+  'function switchTab(tab){curTab=tab;["home","materials","token","help"].forEach(k=>{const sec=$("tab"+k[0].toUpperCase()+k.slice(1));if(sec)sec.classList.toggle("hide",k!==tab);});document.querySelectorAll("[data-tab]").forEach(el=>el.classList.toggle("active",el.getAttribute("data-tab")===tab));$("tbTitle").textContent=TAB_TITLES[tab]||"Portal Guru";if(tab==="materials")renderMaterialsUI();}',
+  'function closeMobileSidebar(){$("gSidebar").classList.remove("open");$("sbBackdrop").classList.add("hide");}',
+  'function toggleSidebar(){if(window.innerWidth<860){const open=$("gSidebar").classList.toggle("open");$("sbBackdrop").classList.toggle("hide",!open);}else{const col=$("gSidebar").classList.toggle("collapsed");$("gMain").classList.toggle("expanded",col);}}',
+  'async function refreshTeacher(){if(!sess)return;try{const [syncData,sup,mData]=await Promise.all([tApi("/api/teacher/sync"),tApi("/api/support/messages"),tApi("/api/teacher/materials")]);isOffline=false;$("gOfflineBar").classList.add("hide");devs=syncData.devices||[];clss=syncData.classes||[];if(syncData.totpSecret&&syncData.totpSecret!==sess.totpSecret){sess.totpSecret=syncData.totpSecret;sess.totpPeriodSeconds=Number(syncData.totpPeriodSeconds||sess.totpPeriodSeconds||900);saveSess(sess,true);}renderRooms();renderChat(sup.messages||[],Boolean(sup.telegramConnected));if(mData&&mData.ok){matData=mData;renderMaterialsUI();}updateLocalTotp();}catch(e){if(sess&&!(e&&e.status===401)){isOffline=!(e&&e.status);if(isOffline)$("gOfflineBar").classList.remove("hide");renderRoomStatus();updateLocalTotp();}}}',
+  'function enterPortal(s){sess=s;const nm=s.name||s.username||"Guru";$("gName").textContent=nm;$("gMeta").textContent="@"+(s.username||"guru");$("heroGreet").textContent="Halo, "+nm;$("tbSub").textContent="@"+(s.username||"guru")+" · SMK Bhakti Kencana Ciawi";const ini=nm.split(/\\s+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join("")||"GR";$("gAvatar").textContent=ini;$("gLogin").classList.add("hide");$("gApp").classList.remove("hide");switchTab("home");updateLocalTotp();refreshTeacher();if(tickTmr)clearInterval(tickTmr);tickTmr=setInterval(updateLocalTotp,1000);if(pollTmr)clearInterval(pollTmr);pollTmr=setInterval(refreshTeacher,10000);}',
   'function stopQrScanner(){qrScanActive=false;if(qrRafId){cancelAnimationFrame(qrRafId);qrRafId=0;}if(qrStream){qrStream.getTracks().forEach(t=>{try{t.stop();}catch{}});qrStream=null;}const v=$("gQrVideo");if(v)v.srcObject=null;$("gQrModal").classList.add("hide");}',
   'function loadScriptUrl(src){return new Promise(resolve=>{const s=document.createElement("script");s.src=src;s.async=true;s.onload=()=>resolve(Boolean(window.jsQR));s.onerror=()=>resolve(false);document.head.appendChild(s);});}',
   'function ensureJsQr(){if(window.jsQR)return Promise.resolve(true);if(jsQrLoading)return jsQrLoading;jsQrLoading=(async()=>{if(await loadScriptUrl("https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"))return true;return await loadScriptUrl("https://unpkg.com/jsqr@1.4.0/dist/jsQR.js");})().then(ok=>{if(!ok)jsQrLoading=null;return ok;});return jsQrLoading;}',
-  'async function submitScannedQr(rawText){const parsed=parseIfpQrPayload(rawText);if(!parsed){$("gQrHint").textContent="QR tidak dikenali. Pastikan memindai QR resmi di layar kunci Panel IFP SMK BKC.";return false;}stopQrScanner();const mins=selectedDurationMins();try{const res=await tApi("/api/devices/"+encodeURIComponent(parsed.deviceId)+"/qr-unlock",{method:"POST",body:JSON.stringify({timeSlot:parsed.timeSlot,signatureHex:parsed.signatureHex,durationMinutes:mins,teacherName:sess?sess.name:"Guru"})});if(navigator.vibrate)navigator.vibrate(80);const rName=(res&&res.roomName)||parsed.deviceId;gFlash("Berhasil! Layar "+rName+" terbuka via Scan QR"+(mins===0?" (Tanpa Batas sampai dikunci)":" ("+mins+" mnt)")+".");const targetId=(res&&res.deviceId)||parsed.deviceId;if($("gRoom").querySelector("option[value=\\""+targetId+"\\"]"))$("gRoom").value=targetId;refreshTeacher();return true;}catch(e){const em=String(e&&e.message||"");gFlash(em.includes("invalid_or_expired_qr")?"QR sudah berganti / kedaluwarsa — coba scan ulang QR terbaru di layar IFP.":(e&&e.status?"Gagal membuka via QR ("+em+"). Silakan coba lagi atau gunakan tombol Buka Layar IFP.":"Server tidak terjangkau — gunakan Token Dinamis 6 digit offline di bawah."));return true;}}',
-  'async function openQrScanner(){if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){gFlash("Kamera butuh koneksi HTTPS. Buka lewat https://ifp.adminbkc.web.id/guru atau gunakan tombol Buka Layar IFP di bawah.");return;}$("gQrModal").classList.remove("hide");$("gQrHint").textContent="Membuka kamera belakang...";try{qrStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false});const video=$("gQrVideo");video.setAttribute("playsinline","");video.muted=true;video.srcObject=qrStream;await video.play();qrScanActive=true;let useNative=false;if("BarcodeDetector" in window){try{const fmts=typeof BarcodeDetector.getSupportedFormats==="function"?await BarcodeDetector.getSupportedFormats():["qr_code"];if(!fmts||!fmts.length||fmts.includes("qr_code")){qrDetector=new BarcodeDetector({formats:["qr_code"]});useNative=true;}}catch{}}let hasFallback=false;if(!useNative){$("gQrHint").textContent="Menyiapkan pemindai QR browser...";hasFallback=await ensureJsQr();}if(!useNative&&!hasFallback){$("gQrHint").textContent="Pemindai QR browser belum tersedia saat offline. Tutup jendela ini lalu pilih kelas dan tekan Buka Layar IFP.";return;}$("gQrHint").textContent="Arahkan kamera ke kotak QR di layar kunci Panel IFP kelas...";const canvas=$("gQrCanvas");const ctx=canvas.getContext("2d",{willReadFrequently:true});let busy=false,nativeErrs=0;const loop=async()=>{if(!qrScanActive)return;if(!busy&&video.readyState>=2&&video.videoWidth>0){busy=true;try{let found="";if(useNative&&qrDetector){try{const codes=await qrDetector.detect(video);if(codes&&codes.length&&codes[0].rawValue)found=codes[0].rawValue;}catch{nativeErrs++;if(nativeErrs>=3){useNative=false;await ensureJsQr();}}}if(!found&&!useNative&&window.jsQR){const scale=Math.min(1,640/video.videoWidth);canvas.width=Math.max(160,Math.round(video.videoWidth*scale));canvas.height=Math.max(160,Math.round(video.videoHeight*scale));ctx.drawImage(video,0,0,canvas.width,canvas.height);const img=ctx.getImageData(0,0,canvas.width,canvas.height);const res=window.jsQR(img.data,img.width,img.height,{inversionAttempts:"attemptBoth"});if(res&&res.data)found=res.data;}if(found){const done=await submitScannedQr(found);if(done)return;}}catch{}busy=false;}qrRafId=requestAnimationFrame(loop);};qrRafId=requestAnimationFrame(loop);}catch(e){stopQrScanner();gFlash("Izin kamera ditolak atau sedang dipakai aplikasi lain. Izinkan kamera di browser, atau gunakan tombol Buka Layar IFP di bawah.");}}',
-  'function logoutTeacher(msg){stopQrScanner();sess=null;saveSess(null,false);if(pollTmr){clearInterval(pollTmr);pollTmr=null;}if(tickTmr){clearInterval(tickTmr);tickTmr=null;}$("gApp").classList.add("hide");$("gLogin").classList.remove("hide");$("gPass").value="";if(msg)$("gLoginErr").textContent=msg;}',
-  '$("gOpenQrBtn").onclick=openQrScanner;$("gCloseQrBtn").onclick=stopQrScanner;',
-  '$("gRoom").onchange=renderRoomStatus;',
-  '$("gRefreshBtn").onclick=()=>{refreshTeacher();gFlash("Status & daftar kelas diperbarui");};',
+  'async function submitScannedQr(rawText){const parsed=parseIfpQrPayload(rawText);if(!parsed){$("gQrHint").textContent="QR tidak dikenali. Pindai QR resmi di layar kunci Panel IFP SMK BKC.";return false;}stopQrScanner();const mins=selectedDurationMins();try{const res=await tApi("/api/devices/"+encodeURIComponent(parsed.deviceId)+"/qr-unlock",{method:"POST",body:JSON.stringify({timeSlot:parsed.timeSlot,signatureHex:parsed.signatureHex,durationMinutes:mins,teacherName:sess?sess.name:"Guru"})});if(navigator.vibrate)navigator.vibrate(80);const rName=(res&&res.roomName)||parsed.deviceId;gFlash("Berhasil! Layar "+rName+" terbuka & materi pribadi Anda tampil di IFP.");const targetId=(res&&res.deviceId)||parsed.deviceId;if($("gRoom").querySelector("option[value=\\""+targetId+"\\"]"))$("gRoom").value=targetId;refreshTeacher();return true;}catch(e){const em=String(e&&e.message||"");gFlash(em.includes("invalid_or_expired_qr")?"QR sudah berganti — pindai ulang QR terbaru di layar IFP.":(e&&e.status?"Gagal membuka via QR ("+em+").":"Server tidak terjangkau — gunakan Token Offline di tab Token."));return true;}}',
+  'async function openQrScanner(){if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){gFlash("Kamera butuh koneksi HTTPS (https://ifp.adminbkc.web.id/guru) atau gunakan tombol Buka Layar IFP.");return;}$("gQrModal").classList.remove("hide");$("gQrHint").textContent="Membuka kamera belakang...";try{qrStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false});const video=$("gQrVideo");video.setAttribute("playsinline","");video.muted=true;video.srcObject=qrStream;await video.play();qrScanActive=true;let useNative=false;if("BarcodeDetector" in window){try{const fmts=typeof BarcodeDetector.getSupportedFormats==="function"?await BarcodeDetector.getSupportedFormats():["qr_code"];if(!fmts||!fmts.length||fmts.includes("qr_code")){qrDetector=new BarcodeDetector({formats:["qr_code"]});useNative=true;}}catch{}}let hasFallback=false;if(!useNative){$("gQrHint").textContent="Menyiapkan pemindai QR browser...";hasFallback=await ensureJsQr();}if(!useNative&&!hasFallback){$("gQrHint").textContent="Pemindai QR browser belum tersedia saat offline. Gunakan tombol Buka Layar IFP.";return;}$("gQrHint").textContent="Arahkan kamera ke kotak QR di layar kunci Panel IFP...";const canvas=$("gQrCanvas");const ctx=canvas.getContext("2d",{willReadFrequently:true});let busy=false,nativeErrs=0;const loop=async()=>{if(!qrScanActive)return;if(!busy&&video.readyState>=2&&video.videoWidth>0){busy=true;try{let found="";if(useNative&&qrDetector){try{const codes=await qrDetector.detect(video);if(codes&&codes.length&&codes[0].rawValue)found=codes[0].rawValue;}catch{nativeErrs++;if(nativeErrs>=3){useNative=false;await ensureJsQr();}}}if(!found&&!useNative&&window.jsQR){const scale=Math.min(1,640/video.videoWidth);canvas.width=Math.max(160,Math.round(video.videoWidth*scale));canvas.height=Math.max(160,Math.round(video.videoHeight*scale));ctx.drawImage(video,0,0,canvas.width,canvas.height);const img=ctx.getImageData(0,0,canvas.width,canvas.height);const res=window.jsQR(img.data,img.width,img.height,{inversionAttempts:"attemptBoth"});if(res&&res.data)found=res.data;}if(found){const done=await submitScannedQr(found);if(done)return;}}catch{}busy=false;}qrRafId=requestAnimationFrame(loop);};qrRafId=requestAnimationFrame(loop);}catch{stopQrScanner();gFlash("Izin kamera ditolak. Izinkan kamera di browser atau gunakan tombol Buka Layar IFP.");}}',
+  'function logoutTeacher(msg){stopQrScanner();closeMobileSidebar();sess=null;saveSess(null,false);if(pollTmr){clearInterval(pollTmr);pollTmr=null;}if(tickTmr){clearInterval(tickTmr);tickTmr=null;}$("gApp").classList.add("hide");$("gLogin").classList.remove("hide");$("gPass").value="";if(msg)$("gLoginErr").textContent=msg;}',
+  'document.querySelectorAll("[data-tab]").forEach(el=>{el.onclick=()=>{switchTab(el.getAttribute("data-tab"));closeMobileSidebar();};});',
+  '$("sbToggleBtn").onclick=toggleSidebar;$("sbCloseMobBtn").onclick=closeMobileSidebar;$("sbBackdrop").onclick=closeMobileSidebar;',
+  '$("heroGoMatBtn").onclick=()=>switchTab("materials");$("seeAllMatBtn").onclick=()=>switchTab("materials");',
+  '$("tbQuickUploadBtn").onclick=openUploadModal;$("openUploadBtn").onclick=openUploadModal;$("closeUpModal").onclick=()=>$("upModal").classList.add("hide");$("doUploadBtn").onclick=doUploadFile;',
+  '$("openLinkBtn").onclick=openLinkModal;$("closeLnkModal").onclick=()=>$("lnkModal").classList.add("hide");$("doAddLinkBtn").onclick=doAddLink;',
+  '$("sbNewFolderBtn").onclick=createNewFolder;$("newFolderBtn2").onclick=createNewFolder;$("renameFolderBtn").onclick=renameCurrentFolder;$("delFolderBtn").onclick=deleteCurrentFolder;',
+  '$("matSearch").oninput=renderMaterialsUI;',
+  '$("gOpenQrBtn").onclick=openQrScanner;$("gCloseQrBtn").onclick=stopQrScanner;$("gRoom").onchange=renderRoomStatus;',
+  '$("gRefreshBtn").onclick=()=>{refreshTeacher();gFlash("Data kelas & materi diperbarui");};',
   '$("gLogoutBtn").onclick=()=>logoutTeacher("");',
-  '$("gLoginBtn").onclick=async()=>{const username=$("gUser").value.trim().replace(/^@/,"");const password=$("gPass").value.trim();const rem=$("gRemember").checked;$("gLoginErr").textContent="";if(!username||!password){$("gLoginErr").textContent="Masukkan username dan token/password guru.";return;}try{const r=await fetch("/api/teachers/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});if(r.status===429){$("gLoginErr").textContent="Terlalu banyak percobaan login. Tunggu 1 menit.";return;}const data=await r.json();if(!data.authenticated||!data.sessionToken){$("gLoginErr").textContent="Username atau token/password guru tidak cocok.";return;}const s={token:data.sessionToken,name:data.teacherName||username,username:data.username||username,totpSecret:data.totpSecret||"",totpPeriodSeconds:Number(data.totpPeriodSeconds||900)};saveSess(s,rem);enterPortal(s);}catch(e){$("gLoginErr").textContent="Gagal terhubung ke server sekolah.";}};',
-  '$("gUnlockBtn").onclick=async()=>{const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);if(!item){gFlash("Pilih kelas / ruangan terlebih dahulu.");return;}const btn=$("gUnlockBtn");btn.disabled=true;const mins=selectedDurationMins();try{const res=await tApi("/api/devices/"+encodeURIComponent(item.id)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:mins,roomName:item.name,teacherName:sess.name})});const rName=(res&&res.roomName)||item.name;gFlash("Layar "+rName+" berhasil dibuka"+(mins===0?" (Tanpa Batas sampai dikunci)":" ("+mins+" mnt)")+"!");refreshTeacher();}catch(e){gFlash(e&&e.status?("Gagal membuka layar ("+e.message+"). Silakan refresh halaman atau login ulang."):"Server sedang offline — gunakan Token Dinamis 6 digit di bawah langsung di layar IFP.");}finally{btn.disabled=false;}};',
-  '$("gLockBtn").onclick=async()=>{const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);if(!item){gFlash("Pilih kelas / ruangan terlebih dahulu.");return;}const btn=$("gLockBtn");btn.disabled=true;try{const res=await tApi("/api/devices/"+encodeURIComponent(item.id)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_teacher_lock",roomName:item.name})});const rName=(res&&res.roomName)||item.name;gFlash("Selesai mengajar: layar "+rName+" dikunci kembali.");refreshTeacher();}catch(e){gFlash(e&&e.status?("Gagal mengunci layar ("+e.message+"). Silakan refresh halaman atau login ulang."):"Server sedang offline — kunci langsung dari tombol Kunci di layar IFP.");}finally{btn.disabled=false;}};',
-  '$("gChatSend").onclick=async()=>{const text=$("gChatIn").value.trim();if(!text)return;const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);try{const r=await tApi("/api/support/messages",{method:"POST",body:JSON.stringify({text,roomName:item?item.name:""})});$("gChatIn").value="";renderChat(r.messages||[],Boolean(r.telegramDelivered));gFlash(r.telegramDelivered?"Pesan terkirim ke Telegram Admin IT":"Pesan tersimpan di Dashboard Admin");}catch(e){gFlash(e&&e.status?("Gagal mengirim pesan ("+e.message+")."):"Server sedang offline, pesan belum dapat dikirim.");}};',
+  '$("gTogglePass").onclick=()=>{const i=$("gPass");const s=i.type==="password";i.type=s?"text":"password";$("gTogglePass").textContent=s?"Tutup":"Lihat";};',
+  '$("gToggleTotp").onclick=()=>{showTotp=!showTotp;$("gToggleTotp").textContent=showTotp?"Sembunyikan":"Tampilkan Token";renderTotp();};',
+  '$("gCopyTotp").onclick=()=>{if(!rawTotp)return;if(navigator.clipboard)navigator.clipboard.writeText(rawTotp).then(()=>gFlash("Token 6 digit disalin: "+rawTotp)).catch(()=>gFlash("Token: "+rawTotp));else gFlash("Token: "+rawTotp);};',
+  '$("gLoginBtn").onclick=async()=>{const username=$("gUser").value.trim().replace(/^@/,"");const password=$("gPass").value.trim();const rem=$("gRemember").checked;$("gLoginErr").textContent="";if(!username||!password){$("gLoginErr").textContent="Masukkan username dan token/password guru.";return;}try{const r=await fetch("/api/teachers/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});if(r.status===429){$("gLoginErr").textContent="Terlalu banyak percobaan login. Tunggu 1 menit.";return;}const data=await r.json();if(!data.authenticated||!data.sessionToken){$("gLoginErr").textContent="Username atau token/password guru tidak cocok.";return;}const s={token:data.sessionToken,teacherId:data.teacherId||"",name:data.teacherName||username,username:data.username||username,totpSecret:data.totpSecret||"",totpPeriodSeconds:Number(data.totpPeriodSeconds||900)};saveSess(s,rem);enterPortal(s);}catch{$("gLoginErr").textContent="Gagal terhubung ke server sekolah.";}};',
+  '$("gPass").addEventListener("keydown",e=>{if(e.key==="Enter")$("gLoginBtn").click();});',
+  '$("gChatIn").addEventListener("keydown",e=>{if(e.key==="Enter")$("gChatSend").click();});',
+  '$("gUnlockBtn").onclick=async()=>{const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);if(!item){gFlash("Pilih kelas terlebih dahulu.");return;}const btn=$("gUnlockBtn");btn.disabled=true;const mins=selectedDurationMins();try{const res=await tApi("/api/devices/"+encodeURIComponent(item.id)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:mins,roomName:item.name,teacherName:sess.name})});const rName=(res&&res.roomName)||item.name;gFlash("Layar "+rName+" terbuka & materi pribadi Anda tampil di IFP!");refreshTeacher();}catch(e){gFlash(e&&e.status?("Gagal membuka ("+e.message+")."):"Server offline — gunakan Token Offline 6 digit di tab Token.");}finally{btn.disabled=false;}};',
+  '$("gLockBtn").onclick=async()=>{const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);if(!item){gFlash("Pilih kelas terlebih dahulu.");return;}const btn=$("gLockBtn");btn.disabled=true;try{const res=await tApi("/api/devices/"+encodeURIComponent(item.id)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_teacher_lock",roomName:item.name})});const rName=(res&&res.roomName)||item.name;gFlash("Selesai mengajar: layar "+rName+" dikunci kembali.");refreshTeacher();}catch(e){gFlash(e&&e.status?("Gagal mengunci ("+e.message+")."):"Server offline — kunci langsung dari layar IFP.");}finally{btn.disabled=false;}};',
+  '$("gChatSend").onclick=async()=>{const text=$("gChatIn").value.trim();if(!text)return;const rooms=mergedRooms();const item=rooms.find(r=>r.id===$("gRoom").value);try{const r=await tApi("/api/support/messages",{method:"POST",body:JSON.stringify({text,roomName:item?item.name:""})});$("gChatIn").value="";renderChat(r.messages||[],Boolean(r.telegramDelivered));gFlash(r.telegramDelivered?"Terkirim ke Telegram Admin IT":"Tersimpan di Web Admin");}catch(e){gFlash(e&&e.status?("Gagal mengirim ("+e.message+")."):"Server offline.");}};',
   'if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js").catch(()=>{});}',
   'let deferredPwa=null;window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredPwa=e;});',
-  'async function triggerPwaInstall(){if(deferredPwa){deferredPwa.prompt();await deferredPwa.userChoice;deferredPwa=null;return;}const t=$("pwaTip");t.textContent="Cara pasang ikon Portal Guru di HP (tanpa install APK & tanpa blokir Play Protect): di Chrome Android klik titik tiga (⋮) pojok kanan atas → pilih Tambahkan ke layar utama / Instal aplikasi. Di iPhone Safari tekan Bagikan → Tambah ke Layar Utama.";t.classList.remove("hide");}',
+  'async function triggerPwaInstall(){if(deferredPwa){deferredPwa.prompt();await deferredPwa.userChoice;deferredPwa=null;return;}const t=$("pwaTip");t.textContent="Di Chrome Android klik titik tiga (⋮) pojok kanan atas → pilih Tambahkan ke layar utama / Instal aplikasi. Di iPhone Safari tekan Bagikan → Tambah ke Layar Utama.";t.classList.remove("hide");}',
   '$("pwaInstallBtn").onclick=triggerPwaInstall;if($("pwaInstallBtn2"))$("pwaInstallBtn2").onclick=triggerPwaInstall;',
   'const saved=loadSess();if(saved&&saved.token)enterPortal(saved);',
   '</script></body></html>'
@@ -2883,6 +3178,7 @@ const httpServer = http.createServer((req, res) => {
       loginFails.delete(rlKey);
       return send(res, 200, {
         authenticated: true,
+        teacherId: matched.id,
         teacherName: matched.name,
         username: matched.username || slugUsername(matched.name),
         sessionToken: signTeacherSession(matched),
@@ -2914,8 +3210,23 @@ const httpServer = http.createServer((req, res) => {
 
   const parts = cleanPath.split('/').filter(Boolean);
   const isTeacherAllowedRoute = (
-    (req.method === 'GET' && (cleanPath === '/api/devices' || cleanPath === '/api/classes' || cleanPath === '/api/support/messages' || cleanPath === '/api/totp/current' || cleanPath === '/api/teacher/sync')) ||
-    (req.method === 'POST' && cleanPath === '/api/support/messages') ||
+    (req.method === 'GET' && (
+      cleanPath === '/api/devices' ||
+      cleanPath === '/api/classes' ||
+      cleanPath === '/api/support/messages' ||
+      cleanPath === '/api/totp/current' ||
+      cleanPath === '/api/teacher/sync' ||
+      cleanPath === '/api/teacher/materials' ||
+      (parts[0] === 'api' && parts[1] === 'teacher' && parts[2] === 'materials' && parts[3] && parts[4] === 'download')
+    )) ||
+    (req.method === 'POST' && (
+      cleanPath === '/api/support/messages' ||
+      cleanPath === '/api/teacher/folders' ||
+      cleanPath === '/api/teacher/materials/upload' ||
+      cleanPath === '/api/teacher/materials/link'
+    )) ||
+    (req.method === 'PATCH' && parts[0] === 'api' && parts[1] === 'teacher' && (parts[2] === 'folders' || parts[2] === 'materials') && parts[3] && !parts[4]) ||
+    (req.method === 'DELETE' && parts[0] === 'api' && parts[1] === 'teacher' && (parts[2] === 'folders' || parts[2] === 'materials') && parts[3] && !parts[4]) ||
     (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'devices' && parts[2] && (parts[3] === 'unlock' || parts[3] === 'lock' || parts[3] === 'qr-unlock'))
   );
   if (!isAdminAuth && !isTeacherAllowedRoute) {
@@ -3769,11 +4080,260 @@ const httpServer = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && cleanPath === '/api/teacher/materials') {
+    if (!sessionTeacher) return send(res, 403, { ok: false, error: 'teacher_auth_required' });
+    return send(res, 200, getTeacherMaterialsPayload(sessionTeacher.id, false));
+  }
+  if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'teacher' && parts[2] === 'materials' && parts[3] && parts[4] === 'download') {
+    if (!sessionTeacher) return send(res, 403, { ok: false, error: 'teacher_auth_required' });
+    const mid = String(parts[3] || '').trim();
+    const b = ensureTeacherBucket(sessionTeacher.id);
+    const item = b.items.find(x => x && x.id === mid && x.kind === 'file');
+    if (!item) return send(res, 404, { ok: false, error: 'material_not_found' });
+    const safeTid = String(sessionTeacher.id).replace(/[^A-Za-z0-9_-]/g, '');
+    const fp = path.join(TEACHER_MATERIALS_DIR, safeTid, path.basename(item.storedFileName));
+    if (!fs.existsSync(fp)) return send(res, 404, { ok: false, error: 'material_file_missing' });
+    const st = fs.statSync(fp);
+    const dlName = (item.fileName || 'materi').replace(/["\r\n\\]/g, '_');
+    res.writeHead(200, {
+      'Content-Type': item.mimeType || 'application/octet-stream',
+      'Content-Length': st.size,
+      'Content-Disposition': 'attachment; filename="' + dlName + '"',
+      'X-Material-Sha256': item.sha256 || '',
+      'Cache-Control': 'no-store'
+    });
+    fs.createReadStream(fp).pipe(res);
+    return;
+  }
+  if (req.method === 'POST' && cleanPath === '/api/teacher/materials/upload') {
+    if (!sessionTeacher) return send(res, 403, { ok: false, error: 'teacher_auth_required' });
+    const tid = String(sessionTeacher.id).replace(/[^A-Za-z0-9_-]/g, '');
+    const bucket = ensureTeacherBucket(tid);
+    let rawName = 'materi.pdf';
+    try { rawName = decodeURIComponent(String(req.headers['x-file-name'] || 'materi.pdf')); } catch {}
+    const origName = path.basename(rawName).replace(/[^\w.\- ()\[\]]+/g, '_').trim().slice(0, 120) || 'materi.pdf';
+    const ext = path.extname(origName).toLowerCase();
+    const mimeType = MATERIAL_EXT_MIME[ext] || '';
+    if (!mimeType) {
+      return send(res, 400, { ok: false, error: 'Format file ' + (ext || '(tanpa ekstensi)') + ' belum didukung. Gunakan PDF, PPT/PPTX, DOC/DOCX, XLS/XLSX, JPG/PNG/WEBP, MP4, MP3, TXT, atau ZIP.' });
+    }
+    let rawTitle = '';
+    try { rawTitle = decodeURIComponent(String(req.headers['x-title'] || '')); } catch {}
+    const title = String(rawTitle || origName.replace(/\.[^.]+$/, '')).trim().slice(0, 120) || origName;
+    const reqFolderId = String(req.headers['x-folder-id'] || 'f_umum').trim().replace(/[^A-Za-z0-9_-]/g, '');
+    const folderId = bucket.folders.some(f => f.id === reqFolderId) ? reqFolderId : 'f_umum';
+    const secretAutoClean = String(req.headers['x-secret-clean'] || '').trim().toLowerCase() === '1' || String(req.headers['x-secret-clean'] || '').trim().toLowerCase() === 'true';
+    const usedBefore = getTeacherUsedBytes(tid);
+    const remainingQuota = TEACHER_QUOTA_BYTES - usedBefore;
+    if (remainingQuota <= 0) {
+      return send(res, 413, { ok: false, error: 'Kuota penyimpanan pribadi (500 MB) penuh. Hapus sebagian file lama terlebih dahulu.' });
+    }
+    const contentLen = Number(req.headers['content-length'] || 0);
+    if (contentLen > MAX_TEACHER_FILE_BYTES) {
+      return send(res, 413, { ok: false, error: 'Ukuran file melebihi batas maksimal 50 MB per file.' });
+    }
+    if (contentLen > remainingQuota) {
+      return send(res, 413, { ok: false, error: 'Ukuran file melebihi sisa kuota penyimpanan pribadi Anda.' });
+    }
+    const teacherDir = path.join(TEACHER_MATERIALS_DIR, tid);
+    try { fs.mkdirSync(teacherDir, { recursive: true }); } catch {}
+    const mid = 'm_' + crypto.randomBytes(6).toString('hex');
+    const storedFileName = mid + ext;
+    const tmpPath = path.join(teacherDir, storedFileName + '.uploading');
+    const finalPath = path.join(teacherDir, storedFileName);
+    const hash = crypto.createHash('sha256');
+    let totalBytes = 0;
+    let aborted = false;
+    const ws = fs.createWriteStream(tmpPath);
+    function failUpload(code, errMsg) {
+      if (aborted) return;
+      aborted = true;
+      try { ws.destroy(); } catch {}
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      return send(res, code, { ok: false, error: errMsg });
+    }
+    ws.on('error', err => failUpload(500, 'Gagal menyimpan file di server: ' + err.message));
+    req.on('data', chunk => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_TEACHER_FILE_BYTES) {
+        return failUpload(413, 'Ukuran file melebihi batas maksimal 50 MB per file.');
+      }
+      if (usedBefore + totalBytes > TEACHER_QUOTA_BYTES) {
+        return failUpload(413, 'Kuota penyimpanan pribadi 500 MB tidak mencukupi.');
+      }
+      hash.update(chunk);
+      ws.write(chunk);
+    });
+    req.on('end', () => {
+      if (aborted) return;
+      if (totalBytes <= 0) return failUpload(400, 'File kosong (0 byte).');
+      ws.end(() => {
+        if (aborted) return;
+        try {
+          fs.renameSync(tmpPath, finalPath);
+          const item = {
+            id: mid,
+            folderId,
+            kind: 'file',
+            title,
+            fileName: origName,
+            storedFileName,
+            mimeType,
+            sizeBytes: totalBytes,
+            sha256: hash.digest('hex'),
+            url: '',
+            secretAutoClean,
+            uploadedAtMillis: Date.now()
+          };
+          bucket.items.unshift(item);
+          saveState(true);
+          return send(res, 200, Object.assign({ item }, getTeacherMaterialsPayload(tid, false)));
+        } catch (e) {
+          return failUpload(500, 'Gagal menyelesaikan unggahan file: ' + e.message);
+        }
+      });
+    });
+    req.on('error', err => failUpload(500, 'Koneksi unggah terputus: ' + err.message));
+    return;
+  }
+  if (req.method === 'DELETE' && parts[0] === 'api' && parts[1] === 'teacher' && parts[2] === 'folders' && parts[3] && !parts[4]) {
+    if (!sessionTeacher) return send(res, 403, { ok: false, error: 'teacher_auth_required' });
+    const fid = String(parts[3] || '').trim();
+    if (fid === 'f_umum') return send(res, 400, { ok: false, error: 'Folder bawaan Umum tidak dapat dihapus.' });
+    const b = ensureTeacherBucket(sessionTeacher.id);
+    if (!b.folders.some(f => f.id === fid)) return send(res, 404, { ok: false, error: 'folder_not_found' });
+    b.folders = b.folders.filter(f => f.id !== fid);
+    b.items.forEach(it => { if (it && it.folderId === fid) it.folderId = 'f_umum'; });
+    saveState(true);
+    return send(res, 200, getTeacherMaterialsPayload(sessionTeacher.id, false));
+  }
+  if (req.method === 'DELETE' && parts[0] === 'api' && parts[1] === 'teacher' && parts[2] === 'materials' && parts[3] && !parts[4]) {
+    if (!sessionTeacher) return send(res, 403, { ok: false, error: 'teacher_auth_required' });
+    const mid = String(parts[3] || '').trim();
+    const b = ensureTeacherBucket(sessionTeacher.id);
+    const idx = b.items.findIndex(x => x && x.id === mid);
+    if (idx < 0) return send(res, 404, { ok: false, error: 'material_not_found' });
+    const removed = b.items[idx];
+    b.items.splice(idx, 1);
+    if (removed && removed.kind === 'file') {
+      deleteTeacherMaterialDiskFile(sessionTeacher.id, removed.storedFileName);
+    }
+    saveState(true);
+    return send(res, 200, getTeacherMaterialsPayload(sessionTeacher.id, false));
+  }
+  if (req.method === 'GET' && cleanPath === '/api/ifp/teacher-materials') {
+    const tid = String(url.searchParams.get('teacherId') || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+    if (!tid) return send(res, 400, { ok: false, error: 'missing_teacher_id' });
+    const teacher = state.teachers.find(t => t && t.id === tid);
+    if (!teacher) return send(res, 404, { ok: false, error: 'teacher_not_found' });
+    return send(res, 200, Object.assign({ teacherName: teacher.name }, getTeacherMaterialsPayload(tid, true)));
+  }
+  if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'ifp' && parts[2] === 'teacher-materials' && parts[3] && parts[4] && parts[5] === 'download') {
+    const tid = String(parts[3] || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+    const mid = String(parts[4] || '').trim();
+    const b = ensureTeacherBucket(tid);
+    const item = b.items.find(x => x && x.id === mid && x.kind === 'file');
+    if (!item) return send(res, 404, { ok: false, error: 'material_not_found' });
+    const fp = path.join(TEACHER_MATERIALS_DIR, tid, path.basename(item.storedFileName));
+    if (!fs.existsSync(fp)) return send(res, 404, { ok: false, error: 'material_file_missing' });
+    const st = fs.statSync(fp);
+    const dlName = (item.fileName || 'materi').replace(/["\r\n\\]/g, '_');
+    res.writeHead(200, {
+      'Content-Type': item.mimeType || 'application/octet-stream',
+      'Content-Length': st.size,
+      'Content-Disposition': 'attachment; filename="' + dlName + '"',
+      'X-Material-Sha256': item.sha256 || '',
+      'Cache-Control': 'no-store'
+    });
+    fs.createReadStream(fp).pipe(res);
+    return;
+  }
+
   let raw = '';
   req.on('data', c => raw += c);
   req.on('end', () => {
     let body = {};
     try { body = raw ? JSON.parse(raw) : {}; } catch {}
+
+    if (req.method === 'POST' && cleanPath === '/api/teacher/folders') {
+      if (!sessionTeacher) return send(res, 403, { ok: false, error: 'teacher_auth_required' });
+      const name = String(body.name || '').trim().slice(0, 60);
+      if (!name) return send(res, 400, { ok: false, error: 'Nama folder tidak boleh kosong.' });
+      const b = ensureTeacherBucket(sessionTeacher.id);
+      if (b.folders.length >= 40) return send(res, 400, { ok: false, error: 'Maksimal 40 folder pribadi per guru.' });
+      if (b.folders.some(f => f.name.toLowerCase() === name.toLowerCase())) {
+        return send(res, 400, { ok: false, error: 'Folder dengan nama "' + name + '" sudah ada.' });
+      }
+      const folder = { id: 'f_' + crypto.randomBytes(4).toString('hex'), name, createdAtMillis: Date.now() };
+      b.folders.push(folder);
+      saveState(true);
+      return send(res, 200, Object.assign({ folder }, getTeacherMaterialsPayload(sessionTeacher.id, false)));
+    }
+    if (req.method === 'PATCH' && parts[0] === 'api' && parts[1] === 'teacher' && parts[2] === 'folders' && parts[3] && !parts[4]) {
+      if (!sessionTeacher) return send(res, 403, { ok: false, error: 'teacher_auth_required' });
+      const fid = String(parts[3] || '').trim();
+      if (fid === 'f_umum') return send(res, 400, { ok: false, error: 'Folder bawaan Umum tidak dapat diubah namanya.' });
+      const name = String(body.name || '').trim().slice(0, 60);
+      if (!name) return send(res, 400, { ok: false, error: 'Nama folder tidak boleh kosong.' });
+      const b = ensureTeacherBucket(sessionTeacher.id);
+      const folder = b.folders.find(f => f.id === fid);
+      if (!folder) return send(res, 404, { ok: false, error: 'folder_not_found' });
+      if (b.folders.some(f => f.id !== fid && f.name.toLowerCase() === name.toLowerCase())) {
+        return send(res, 400, { ok: false, error: 'Nama folder sudah digunakan.' });
+      }
+      folder.name = name;
+      saveState(true);
+      return send(res, 200, Object.assign({ folder }, getTeacherMaterialsPayload(sessionTeacher.id, false)));
+    }
+    if (req.method === 'POST' && cleanPath === '/api/teacher/materials/link') {
+      if (!sessionTeacher) return send(res, 403, { ok: false, error: 'teacher_auth_required' });
+      const rawUrl = String(body.url || '').trim().slice(0, 1000);
+      if (!/^https?:\/\/\S+/i.test(rawUrl)) {
+        return send(res, 400, { ok: false, error: 'Masukkan tautan valid yang diawali https:// atau http://' });
+      }
+      const b = ensureTeacherBucket(sessionTeacher.id);
+      const reqFolderId = String(body.folderId || 'f_umum').trim().replace(/[^A-Za-z0-9_-]/g, '');
+      const folderId = b.folders.some(f => f.id === reqFolderId) ? reqFolderId : 'f_umum';
+      const title = String(body.title || '').trim().slice(0, 120) || rawUrl.replace(/^https?:\/\//i, '').slice(0, 60);
+      const item = {
+        id: 'm_' + crypto.randomBytes(6).toString('hex'),
+        folderId,
+        kind: 'link',
+        title,
+        fileName: '',
+        storedFileName: '',
+        mimeType: 'text/uri-list',
+        sizeBytes: 0,
+        sha256: '',
+        url: rawUrl,
+        secretAutoClean: false,
+        uploadedAtMillis: Date.now()
+      };
+      b.items.unshift(item);
+      saveState(true);
+      return send(res, 200, Object.assign({ item }, getTeacherMaterialsPayload(sessionTeacher.id, false)));
+    }
+    if (req.method === 'PATCH' && parts[0] === 'api' && parts[1] === 'teacher' && parts[2] === 'materials' && parts[3] && !parts[4]) {
+      if (!sessionTeacher) return send(res, 403, { ok: false, error: 'teacher_auth_required' });
+      const mid = String(parts[3] || '').trim();
+      const b = ensureTeacherBucket(sessionTeacher.id);
+      const item = b.items.find(x => x && x.id === mid);
+      if (!item) return send(res, 404, { ok: false, error: 'material_not_found' });
+      if (typeof body.title === 'string' && body.title.trim()) item.title = body.title.trim().slice(0, 120);
+      if (typeof body.folderId === 'string') {
+        const fid = body.folderId.trim().replace(/[^A-Za-z0-9_-]/g, '');
+        if (b.folders.some(f => f.id === fid)) item.folderId = fid;
+      }
+      if (typeof body.secretAutoClean === 'boolean' && item.kind === 'file') {
+        item.secretAutoClean = body.secretAutoClean;
+      }
+      if (typeof body.url === 'string' && item.kind === 'link' && /^https?:\/\/\S+/i.test(body.url.trim())) {
+        item.url = body.url.trim().slice(0, 1000);
+      }
+      saveState(true);
+      return send(res, 200, Object.assign({ item }, getTeacherMaterialsPayload(sessionTeacher.id, false)));
+    }
 
     if (req.method === 'POST' && cleanPath === '/api/classes') {
       const name = String(body.name || '').trim();
@@ -4198,7 +4758,7 @@ const httpServer = http.createServer((req, res) => {
       const keys = Object.keys(state.devices);
       for (const k of keys) {
         const d = state.devices[k];
-        d.locked = true; d.expiresAtMillis = 0; d.activeTeacherName = ''; d.updatedAtMillis = Date.now(); d.source = String(body.reason || 'remote_lock');
+        d.locked = true; d.expiresAtMillis = 0; d.activeTeacherName = ''; d.activeTeacherId = ''; d.updatedAtMillis = Date.now(); d.source = String(body.reason || 'remote_lock');
       }
       saveState();
       notifyAdmins('🔒 Darurat: Semua panel IFP (' + keys.length + ') berhasil dikunci.');
@@ -4306,10 +4866,11 @@ const httpServer = http.createServer((req, res) => {
         if (matchedTeacher || validTotp) {
           const mins = Math.max(0, Number(body.durationMinutes || 0));
           const actor = matchedTeacher ? matchedTeacher.name : 'Token Dinamis';
-          dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'online_token'; dev.activeTeacherName = actor;
+          const tid = matchedTeacher ? matchedTeacher.id : '';
+          dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'online_token'; dev.activeTeacherName = actor; dev.activeTeacherId = tid;
           saveState();
           notifyAdmins('🔓 [' + dev.roomName + '] Dibuka oleh ' + actor + (mins > 0 ? ' (' + mins + ' mnt)' : ''));
-          return send(res, 200, { unlocked: true, teacherName: actor, expiresAtMillis: dev.expiresAtMillis });
+          return send(res, 200, { unlocked: true, teacherId: tid, teacherName: actor, expiresAtMillis: dev.expiresAtMillis });
         }
         return send(res, 200, { unlocked: false, reason: 'invalid_token', expiresAtMillis: 0 });
       }
@@ -4319,10 +4880,11 @@ const httpServer = http.createServer((req, res) => {
         if (matchedTeacher) {
           const mins = Math.max(0, Number(body.durationMinutes || 0));
           const actor = matchedTeacher.name;
-          dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'rfid_card'; dev.activeTeacherName = actor;
+          const tid = matchedTeacher.id;
+          dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'rfid_card'; dev.activeTeacherName = actor; dev.activeTeacherId = tid;
           saveState();
           notifyAdmins('💳 [' + dev.roomName + '] Dibuka via Kartu RFID oleh ' + actor + (mins > 0 ? ' (' + mins + ' mnt)' : ' (Tanpa batas)'));
-          return send(res, 200, { unlocked: true, teacherName: actor, expiresAtMillis: dev.expiresAtMillis });
+          return send(res, 200, { unlocked: true, teacherId: tid, teacherName: actor, expiresAtMillis: dev.expiresAtMillis });
         }
         return send(res, 200, { unlocked: false, reason: 'unregistered_rfid', expiresAtMillis: 0 });
       }
@@ -4337,7 +4899,8 @@ const httpServer = http.createServer((req, res) => {
         const rawMins = (body.durationMinutes === undefined || body.durationMinutes === null) ? 0 : Number(body.durationMinutes);
         const mins = Number.isFinite(rawMins) && rawMins > 0 ? rawMins : 0;
         const actor = sessionTeacher ? sessionTeacher.name : String(body.teacherName || 'Guru (Scan QR)');
-        dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'qr_scan'; dev.activeTeacherName = actor;
+        const tid = sessionTeacher ? sessionTeacher.id : '';
+        dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'qr_scan'; dev.activeTeacherName = actor; dev.activeTeacherId = tid;
         saveState();
         notifyAdmins('🔓 [' + dev.roomName + '] Dibuka via Scan QR oleh ' + actor + (mins > 0 ? ' (' + mins + ' mnt)' : ' (Tanpa batas)'));
         return send(res, 200, dev);
@@ -4345,14 +4908,15 @@ const httpServer = http.createServer((req, res) => {
       if (req.method === 'POST' && parts[3] === 'unlock') {
         const mins = Math.max(0, Number(body.durationMinutes || 0));
         const actor = sessionTeacher ? sessionTeacher.name : String(body.teacherName || 'Guru (Remote)');
-        dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'remote_teacher'; dev.activeTeacherName = actor;
+        const tid = sessionTeacher ? sessionTeacher.id : '';
+        dev.locked = false; dev.expiresAtMillis = mins > 0 ? Date.now() + mins * 60000 : 0; dev.updatedAtMillis = Date.now(); dev.source = 'remote_teacher'; dev.activeTeacherName = actor; dev.activeTeacherId = tid;
         saveState();
         notifyAdmins('🔓 [' + dev.roomName + '] Dibuka jarak jauh oleh ' + actor);
         return send(res, 200, dev);
       }
       if (req.method === 'POST' && parts[3] === 'lock') {
         const actor = sessionTeacher ? sessionTeacher.name : '';
-        dev.locked = true; dev.expiresAtMillis = 0; dev.activeTeacherName = ''; dev.updatedAtMillis = Date.now(); dev.source = String(body.reason || 'remote_lock');
+        dev.locked = true; dev.expiresAtMillis = 0; dev.activeTeacherName = ''; dev.activeTeacherId = ''; dev.updatedAtMillis = Date.now(); dev.source = String(body.reason || 'remote_lock');
         saveState();
         notifyAdmins('🔒 [' + dev.roomName + '] Layar dikunci' + (actor ? ' oleh ' + actor : ' (' + dev.source + ')'));
         return send(res, 200, dev);

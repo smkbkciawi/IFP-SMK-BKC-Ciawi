@@ -318,7 +318,10 @@ private fun IfpGuardAppRoot(
                         onMinimizeToUseIfp = onMinimizeToUseIfp,
                         onExtendMinutes = viewModel::extendCurrentSession,
                         onOpenAdmin = viewModel::openAdminPinDialog,
-                        onReopenUpdatePopup = viewModel::reopenAppUpdatePopup
+                        onReopenUpdatePopup = viewModel::reopenAppUpdatePopup,
+                        onRefreshTeacherMaterials = { viewModel.refreshActiveTeacherMaterials(silent = false) },
+                        onOpenTeacherMaterial = viewModel::openTeacherMaterial,
+                        onSaveTeacherMaterialToIfp = viewModel::saveTeacherMaterialToIfpFiles
                     )
                 }
             }
@@ -359,6 +362,15 @@ private fun IfpGuardAppRoot(
                     title = "Konfigurasi Otomatis Zero-Touch",
                     subtitle = "Menyambungkan panel ke Server Sekolah & menyinkronkan data...",
                     badge = "ZERO-TOUCH"
+                )
+                uiState.isOpeningMaterial -> IfpProcessingOverlayState(
+                    title = if (uiState.openingMaterialBadge == "SIMPAN BERKAS") {
+                        "Menyimpan ke Berkas IFP"
+                    } else {
+                        "Menyiapkan Materi Mengajar"
+                    },
+                    subtitle = uiState.openingMaterialTitle.ifBlank { "Mengunduh materi dari Server Sekolah CasaOS..." },
+                    badge = uiState.openingMaterialBadge
                 )
                 uiState.isVerifyingToken -> IfpProcessingOverlayState(
                     title = "Memverifikasi Akses Guru",

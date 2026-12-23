@@ -27,6 +27,9 @@ import com.example.data.PairingRedeemResponse
 import com.example.data.SupportMessageDto
 import com.example.data.SyncDiagnosticReport
 import com.example.data.TeacherEntry
+import com.example.data.TeacherFolderDto
+import com.example.data.TeacherMaterialItemDto
+import com.example.data.TeacherMaterialManager
 import com.example.data.UnlockSource
 import com.example.data.XlsxSpreadsheetParser
 import com.example.kiosk.KioskController
@@ -126,7 +129,19 @@ data class IfpGuardUiState(
     val isInstallingOtaUpdate: Boolean = false,
     val otaDownloadProgressPercent: Int = 0,
     val otaStatusMessage: String? = null,
-    val pendingMinimizeToDesktop: Boolean = false
+    val pendingMinimizeToDesktop: Boolean = false,
+    // Personal Teacher Materials Hub (Smart Cache + Native Open + Save to IFP Downloads)
+    val teacherFolders: List<TeacherFolderDto> = emptyList(),
+    val teacherMaterials: List<TeacherMaterialItemDto> = emptyList(),
+    val isLoadingTeacherMaterials: Boolean = false,
+    val teacherMaterialError: String? = null,
+    val isOpeningMaterial: Boolean = false,
+    val openingMaterialTitle: String = "",
+    val openingMaterialBadge: String = "MATERI",
+    val cachedMaterialIds: Set<String> = emptySet(),
+    val recentMaterialIds: List<String> = emptyList(),
+    val teacherStorageUsedBytes: Long = 0L,
+    val teacherStorageQuotaBytes: Long = 524_288_000L
 ) {
     val cooldownRemainingSeconds: Int
         get() {
@@ -150,6 +165,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
 
     private var maintenanceModeUnlocked: Boolean = false
     private var hasDoneInitialStartupSync: Boolean = false
+    private var lastLoadedMaterialsTeacherId: String = ""
     private val lastImmediateSyncMillis = AtomicLong(0L)
 
     private val _uiState = MutableStateFlow(
@@ -219,6 +235,25 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 syncForegroundService(config)
+
+                if (!config.isLocked && config.activeTeacherId.isNotBlank()) {
+                    if (lastLoadedMaterialsTeacherId != config.activeTeacherId) {
+                        lastLoadedMaterialsTeacherId = config.activeTeacherId
+                        refreshActiveTeacherMaterials(silent = false)
+                    }
+                } else if (lastLoadedMaterialsTeacherId.isNotBlank() || _uiState.value.teacherMaterials.isNotEmpty()) {
+                    lastLoadedMaterialsTeacherId = ""
+                    _uiState.update {
+                        it.copy(
+                            teacherFolders = emptyList(),
+                            teacherMaterials = emptyList(),
+                            teacherMaterialError = null,
+                            cachedMaterialIds = emptySet(),
+                            recentMaterialIds = emptyList(),
+                            teacherStorageUsedBytes = 0L
+                        )
+                    }
+                }
 
                 if (!hasDoneInitialStartupSync &&
                     config.isSetupComplete &&
@@ -1031,10 +1066,15 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                                         else -> UnlockSource.ONLINE_CASAOS
                                     }
                                     val teacherLabel = remote.activeTeacherName.orEmpty()
+                                    val resolvedTeacherId = remote.activeTeacherId?.trim()?.takeIf { it.isNotBlank() }
+                                        ?: config.teachers.firstOrNull {
+                                            teacherLabel.isNotBlank() && it.name.equals(teacherLabel, ignoreCase = true)
+                                        }?.id.orEmpty()
                                     repository.unlockScreen(
                                         durationMinutes = config.defaultSessionMinutes,
                                         source = unlockSource,
                                         teacherName = teacherLabel,
+                                        teacherId = resolvedTeacherId,
                                         customExpiresAtMillis = if (validExpiry > 0L) validExpiry else null
                                     )
                                     _uiState.update {
@@ -1055,6 +1095,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                                     config.unlockSource == UnlockSource.QR_SCAN ||
                                     isExplicitRemoteLock
                                 ) {
+                                    cleanSecretMaterialsOnSessionEnd(config.activeTeacherId)
                                     repository.lockScreen()
                                     _uiState.update {
                                         it.copy(statusBanner = "Dikunci jarak jauh via CasaOS")
@@ -2007,10 +2048,15 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         _uiState.update { it.copy(connectionState = ConnectionState.ONLINE) }
                         if (res.data.unlocked) {
                             val teacherName = res.data.teacherName.orEmpty()
+                            val teacherId = res.data.teacherId?.trim()?.takeIf { it.isNotBlank() }
+                                ?: cfg.teachers.firstOrNull {
+                                    teacherName.isNotBlank() && it.name.equals(teacherName, ignoreCase = true)
+                                }?.id.orEmpty()
                             repository.unlockScreen(
                                 durationMinutes = cfg.defaultSessionMinutes,
                                 source = UnlockSource.RFID_CARD,
                                 teacherName = teacherName,
+                                teacherId = teacherId,
                                 customExpiresAtMillis = if (res.data.expiresAtMillis > 0L) res.data.expiresAtMillis else null
                             )
                             _uiState.update {
@@ -2040,7 +2086,8 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 repository.unlockScreen(
                     durationMinutes = cfg.defaultSessionMinutes,
                     source = UnlockSource.RFID_CARD,
-                    teacherName = matchedTeacher.name
+                    teacherName = matchedTeacher.name,
+                    teacherId = matchedTeacher.id
                 )
                 reportOrQueueAlert(
                     type = "SCREEN_UNLOCKED",
@@ -2106,10 +2153,15 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         _uiState.update { it.copy(connectionState = ConnectionState.ONLINE) }
                         if (res.data.unlocked) {
                             val teacherName = res.data.teacherName.orEmpty()
+                            val teacherId = res.data.teacherId?.trim()?.takeIf { it.isNotBlank() }
+                                ?: cfg.teachers.firstOrNull {
+                                    teacherName.isNotBlank() && it.name.equals(teacherName, ignoreCase = true)
+                                }?.id.orEmpty()
                             repository.unlockScreen(
                                 durationMinutes = cfg.defaultSessionMinutes,
                                 source = UnlockSource.ONLINE_CASAOS,
                                 teacherName = teacherName,
+                                teacherId = teacherId,
                                 customExpiresAtMillis = if (res.data.expiresAtMillis > 0L) res.data.expiresAtMillis else null
                             )
                             _uiState.update {
@@ -2139,7 +2191,8 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 repository.unlockScreen(
                     durationMinutes = cfg.defaultSessionMinutes,
                     source = UnlockSource.TEACHER_TOKEN_OFFLINE,
-                    teacherName = matchedTeacher.name
+                    teacherName = matchedTeacher.name,
+                    teacherId = matchedTeacher.id
                 )
                 reportOrQueueAlert(
                     type = "SCREEN_UNLOCKED",
@@ -2247,12 +2300,19 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val cfg = repository.getCurrentConfig()
             val previousTeacher = cfg.activeTeacherName
+            val previousTeacherId = cfg.activeTeacherId
+            val cleanedSecrets = cleanSecretMaterialsOnSessionEnd(previousTeacherId)
             repository.lockScreen(pendingServerSync = notifyServer)
+            val finalBanner = if (cleanedSecrets > 0) {
+                "$reason · $cleanedSecrets file rahasia otomatis dibersihkan"
+            } else {
+                reason
+            }
             _uiState.update {
                 it.copy(
                     enteredToken = "",
                     tokenError = null,
-                    statusBanner = reason
+                    statusBanner = finalBanner
                 )
             }
             if (notifyServer && cfg.casaOsApiToken.isNotBlank()) {
@@ -2274,6 +2334,172 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                         detail = reason
                     )
                 }
+            }
+        }
+    }
+
+    private suspend fun cleanSecretMaterialsOnSessionEnd(teacherId: String): Int {
+        if (teacherId.isBlank()) return 0
+        val appContext = getApplication<Application>()
+        val items = _uiState.value.teacherMaterials
+        val removed = TeacherMaterialManager.cleanSecretMaterials(appContext, teacherId, items)
+        lastLoadedMaterialsTeacherId = ""
+        _uiState.update {
+            it.copy(
+                teacherFolders = emptyList(),
+                teacherMaterials = emptyList(),
+                teacherMaterialError = null,
+                cachedMaterialIds = emptySet(),
+                recentMaterialIds = emptyList(),
+                teacherStorageUsedBytes = 0L
+            )
+        }
+        return removed
+    }
+
+    fun refreshActiveTeacherMaterials(silent: Boolean = false) {
+        viewModelScope.launch {
+            val cfg = repository.getCurrentConfig()
+            val teacherId = cfg.activeTeacherId.trim()
+            if (teacherId.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingTeacherMaterials = false,
+                        teacherFolders = emptyList(),
+                        teacherMaterials = emptyList(),
+                        teacherMaterialError = null
+                    )
+                }
+                return@launch
+            }
+            if (!silent) {
+                _uiState.update { it.copy(isLoadingTeacherMaterials = true, teacherMaterialError = null) }
+            }
+            val appContext = getApplication<Application>()
+            when (
+                val res = callAdminApiWithLanFallback(cfg) { url ->
+                    apiClient.fetchIfpTeacherMaterials(url, cfg.casaOsApiToken, teacherId)
+                }
+            ) {
+                is ApiResult.Success -> {
+                    val data = res.data
+                    TeacherMaterialManager.pruneDeletedMaterials(appContext, teacherId, data.items)
+                    val cachedIds = TeacherMaterialManager.getCachedMaterialIds(appContext, teacherId, data.items)
+                    val recentIds = TeacherMaterialManager.getRecentMaterialIds(appContext, teacherId)
+                    val folders = data.folders.ifEmpty { listOf(TeacherFolderDto(id = "f_umum", name = "Umum")) }
+                    _uiState.update {
+                        it.copy(
+                            isLoadingTeacherMaterials = false,
+                            teacherMaterialError = null,
+                            teacherFolders = folders,
+                            teacherMaterials = data.items,
+                            cachedMaterialIds = cachedIds,
+                            recentMaterialIds = recentIds,
+                            teacherStorageUsedBytes = data.usedBytes,
+                            teacherStorageQuotaBytes = data.quotaBytes.coerceAtLeast(1L)
+                        )
+                    }
+                }
+                is ApiResult.HttpError -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingTeacherMaterials = false,
+                            teacherMaterialError = "Gagal memuat materi dari server (HTTP ${res.code})"
+                        )
+                    }
+                }
+                is ApiResult.NetworkError -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingTeacherMaterials = false,
+                            teacherMaterialError = "Server CasaOS offline · Materi offline tetap tersedia jika sebelumnya sudah dibuka."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openTeacherMaterial(item: TeacherMaterialItemDto) {
+        if (_uiState.value.isOpeningMaterial) return
+        viewModelScope.launch {
+            val cfg = repository.getCurrentConfig()
+            val teacherId = cfg.activeTeacherId.trim()
+            if (teacherId.isBlank()) return@launch
+            val appContext = getApplication<Application>()
+            val alreadyCached = TeacherMaterialManager.isCachedOffline(appContext, teacherId, item)
+            _uiState.update {
+                it.copy(
+                    isOpeningMaterial = true,
+                    openingMaterialTitle = item.title.ifBlank { item.fileName },
+                    openingMaterialBadge = when {
+                        item.kind == "link" -> "TAUTAN"
+                        alreadyCached -> "OFFLINE"
+                        else -> "MENGUNDUH"
+                    }
+                )
+            }
+            val result = TeacherMaterialManager.downloadAndOpenMaterial(
+                context = appContext,
+                teacherId = teacherId,
+                item = item,
+                serverBaseUrls = teacherServerCandidates(cfg),
+                apiToken = cfg.casaOsApiToken
+            )
+            val cachedIds = TeacherMaterialManager.getCachedMaterialIds(appContext, teacherId, _uiState.value.teacherMaterials)
+            val recentIds = TeacherMaterialManager.getRecentMaterialIds(appContext, teacherId)
+            _uiState.update {
+                it.copy(
+                    isOpeningMaterial = false,
+                    openingMaterialTitle = "",
+                    cachedMaterialIds = cachedIds,
+                    recentMaterialIds = recentIds,
+                    statusBanner = result.fold(
+                        onSuccess = { msg -> msg },
+                        onFailure = { err -> err.message ?: "Gagal membuka materi" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun saveTeacherMaterialToIfpFiles(item: TeacherMaterialItemDto) {
+        if (_uiState.value.isOpeningMaterial) return
+        viewModelScope.launch {
+            val cfg = repository.getCurrentConfig()
+            val teacherId = cfg.activeTeacherId.trim()
+            if (teacherId.isBlank()) return@launch
+            val appContext = getApplication<Application>()
+            val folderName = _uiState.value.teacherFolders
+                .firstOrNull { it.id == item.folderId }
+                ?.name
+                ?: "Umum"
+            _uiState.update {
+                it.copy(
+                    isOpeningMaterial = true,
+                    openingMaterialTitle = item.title.ifBlank { item.fileName },
+                    openingMaterialBadge = "SIMPAN BERKAS"
+                )
+            }
+            val result = TeacherMaterialManager.saveMaterialToIfpDownloads(
+                context = appContext,
+                teacherId = teacherId,
+                folderName = folderName,
+                item = item,
+                serverBaseUrls = teacherServerCandidates(cfg),
+                apiToken = cfg.casaOsApiToken
+            )
+            val cachedIds = TeacherMaterialManager.getCachedMaterialIds(appContext, teacherId, _uiState.value.teacherMaterials)
+            _uiState.update {
+                it.copy(
+                    isOpeningMaterial = false,
+                    openingMaterialTitle = "",
+                    cachedMaterialIds = cachedIds,
+                    statusBanner = result.fold(
+                        onSuccess = { msg -> msg },
+                        onFailure = { err -> err.message ?: "Gagal menyimpan ke Berkas IFP" }
+                    )
+                )
             }
         }
     }

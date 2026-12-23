@@ -83,6 +83,7 @@ data class AppConfig(
     val isLocked: Boolean = true,
     val unlockExpiresAtMillis: Long = 0L,
     val unlockSource: UnlockSource = UnlockSource.OFFLINE_TOTP,
+    val activeTeacherId: String = "",
     val activeTeacherName: String = "",
     val loggedInTeacherName: String = "",
     val loggedInTeacherUsername: String = "",
@@ -211,6 +212,7 @@ data class DeviceStatusDto(
     val expiresAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
     val source: String? = null,
+    val activeTeacherId: String? = null,
     val activeTeacherName: String? = null,
     val announcement: String? = null,
     val appVersionCode: Int = 0,
@@ -255,8 +257,45 @@ data class VerifyRfidRequest(
 data class VerifyTokenResponse(
     val unlocked: Boolean = false,
     val reason: String? = null,
+    val teacherId: String? = null,
     val teacherName: String? = null,
     val expiresAtMillis: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class TeacherFolderDto(
+    val id: String = "f_umum",
+    val name: String = "Umum",
+    val createdAtMillis: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class TeacherMaterialItemDto(
+    val id: String = "",
+    val folderId: String = "f_umum",
+    val kind: String = "file",
+    val title: String = "",
+    val fileName: String = "",
+    val mimeType: String = "application/octet-stream",
+    val ext: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val url: String = "",
+    val secretAutoClean: Boolean = false,
+    val createdAtMillis: Long = 0L,
+    val downloadPath: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class TeacherMaterialsResponse(
+    val ok: Boolean = false,
+    val teacherId: String = "",
+    val teacherName: String = "",
+    val folders: List<TeacherFolderDto> = emptyList(),
+    val items: List<TeacherMaterialItemDto> = emptyList(),
+    val usedBytes: Long = 0L,
+    val quotaBytes: Long = 524_288_000L,
+    val maxFileBytes: Long = 52_428_800L
 )
 
 @JsonClass(generateAdapter = true)

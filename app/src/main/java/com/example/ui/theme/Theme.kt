@@ -9,18 +9,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val IfpGuardColorScheme = lightColorScheme(
-    primary = KencanaGoldPrimary,
-    onPrimary = KencanaGoldOnPrimary,
-    primaryContainer = KencanaGoldContainer,
-    onPrimaryContainer = KencanaGoldOnContainer,
-    secondary = CiawiRedSecondary,
-    onSecondary = CiawiRedOnSecondary,
+    primary = RoyalPrimaryBlue,
+    onPrimary = RoyalPrimaryOnBlue,
+    primaryContainer = RoyalPrimaryContainer,
+    onPrimaryContainer = RoyalPrimaryOnContainer,
+    secondary = KencanaGoldPrimary,
+    onSecondary = KencanaGoldOnPrimary,
     secondaryContainer = KencanaGoldContainer,
     onSecondaryContainer = KencanaGoldOnContainer,
-    tertiary = RoyalInfoBlue,
-    onTertiary = Color.White,
-    tertiaryContainer = RoyalInfoBlueContainer,
-    onTertiaryContainer = RoyalInfoBlueOnContainer,
+    tertiary = CiawiRedSecondary,
+    onTertiary = CiawiRedOnSecondary,
+    tertiaryContainer = CiawiRedContainer,
+    onTertiaryContainer = CiawiRedOnContainer,
     background = IvoryBg,
     onBackground = InkPrimary,
     surface = CreamSurface,
@@ -30,8 +30,8 @@ private val IfpGuardColorScheme = lightColorScheme(
     surfaceContainerLowest = Color.White,
     surfaceContainerLow = IvoryBg,
     surfaceContainer = CreamSurfaceElevated,
-    surfaceContainerHigh = Color(0xFFF2E8CE),
-    surfaceContainerHighest = Color(0xFFECE0BE),
+    surfaceContainerHigh = Color(0xFFE6EEF8),
+    surfaceContainerHighest = Color(0xFFDCE7F5),
     outline = GoldOutline,
     outlineVariant = GoldOutlineSubtle,
     error = DangerCrimson,
@@ -42,9 +42,9 @@ private val IfpGuardColorScheme = lightColorScheme(
 
 private val IfpGuardShapes = Shapes(
     small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
