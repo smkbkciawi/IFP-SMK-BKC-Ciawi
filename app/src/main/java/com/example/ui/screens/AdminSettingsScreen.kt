@@ -236,6 +236,7 @@ fun AdminSettingsScreen(
 
     AdminLteTheme {
         var selectedSection by remember { mutableStateOf(AdminLteSection.DASHBOARD) }
+        var isSidebarCollapsed by remember { mutableStateOf(false) }
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()
 
@@ -265,8 +266,14 @@ fun AdminSettingsScreen(
                 ) {
                     AdminLteTopBar(
                         sectionTitle = selectedSection.label,
-                        showMenuButton = !isWide,
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        showMenuButton = true,
+                        onOpenDrawer = {
+                            if (isWide) {
+                                isSidebarCollapsed = !isSidebarCollapsed
+                            } else {
+                                scope.launch { drawerState.open() }
+                            }
+                        },
                         onExitAdmin = onBack
                     )
 
@@ -442,7 +449,9 @@ fun AdminSettingsScreen(
                         selectedSection = selectedSection,
                         activeClassName = uiState.config.roomName,
                         onSelectSection = { selectedSection = it },
-                        onExitAdmin = onBack
+                        onExitAdmin = onBack,
+                        isCollapsed = isSidebarCollapsed,
+                        onToggleCollapse = { isSidebarCollapsed = !isSidebarCollapsed }
                     )
                     Box(
                         modifier = Modifier

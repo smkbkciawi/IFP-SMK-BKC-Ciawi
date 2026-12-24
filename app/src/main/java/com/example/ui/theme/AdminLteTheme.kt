@@ -30,21 +30,21 @@ private val AdminLteColorScheme = lightColorScheme(
     surfaceContainerLowest = Color.White,
     surfaceContainerLow = AdminLteCanvasBg,
     surfaceContainer = AdminLteNeutralPillBg,
-    surfaceContainerHigh = Color(0xFFF0E6CC),
-    surfaceContainerHighest = Color(0xFFE9DCBA),
+    surfaceContainerHigh = Color(0xFFEFF3F8),
+    surfaceContainerHighest = Color(0xFFE2E8F0),
     outline = AdminLteInputOutline,
     outlineVariant = AdminLteBorder,
     error = AdminLteDanger,
     onError = Color.White,
     errorContainer = Color(0xFFFEE2E2),
-    onErrorContainer = Color(0xFF7F1D1D)
+    onErrorContainer = Color(0xFF991B1B)
 )
 
 private val AdminLteShapes = Shapes(
-    small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(10.dp),
-    large = RoundedCornerShape(12.dp),
-    extraLarge = RoundedCornerShape(16.dp)
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(22.dp)
 )
 
 @Composable
