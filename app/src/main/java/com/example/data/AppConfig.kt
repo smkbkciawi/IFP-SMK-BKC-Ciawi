@@ -437,4 +437,21 @@ data class SyncDiagnosticReport(
     val summaryAdvice: String = ""
 )
 
+@JsonClass(generateAdapter = true)
+data class OtaReportRequest(
+    val deviceId: String,
+    val roomName: String = "",
+    val status: String,
+    val message: String = "",
+    val appVersionCode: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class OtaReportResponse(
+    val ok: Boolean = false,
+    val recorded: Boolean = false,
+    val cleared: Boolean = false,
+    val message: String = ""
+)
+
 

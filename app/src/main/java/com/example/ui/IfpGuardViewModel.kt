@@ -2866,12 +2866,27 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     }
                     val silentRes = OtaUpdateManager.installSilentlyAsDeviceOwner(appContext, apkFile)
                     silentRes.onFailure { err ->
+                        val reason = "Gagal pasang otomatis v${release.versionName}: ${err.message ?: "error tidak dikenal"}"
                         _uiState.update {
                             it.copy(
                                 isInstallingOtaUpdate = false,
                                 otaStatusMessage = null,
                                 statusBanner = "Update otomatis tertunda: ${err.message ?: "coba lagi nanti"}"
                             )
+                        }
+                        if (cfg.role == AppRole.IFP && cfg.deviceId.isNotBlank() && cfg.casaOsApiToken.isNotBlank()) {
+                            for (url in baseUrls) {
+                                val res = apiClient.reportOtaResult(
+                                    baseUrl = url,
+                                    apiToken = cfg.casaOsApiToken,
+                                    deviceId = cfg.deviceId,
+                                    roomName = cfg.roomName,
+                                    status = "FAILED",
+                                    message = reason,
+                                    appVersionCode = BuildConfig.VERSION_CODE
+                                )
+                                if (res is ApiResult.Success) break
+                            }
                         }
                     }
                 } else {
@@ -2900,12 +2915,27 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }.onFailure { err ->
+                val reason = "Gagal mengunduh update v${release.versionName}: ${err.message ?: "cek Wi-Fi"}"
                 _uiState.update {
                     it.copy(
                         isInstallingOtaUpdate = false,
                         otaStatusMessage = null,
-                        statusBanner = "Gagal mengunduh update v${release.versionName}: ${err.message ?: "cek Wi-Fi"}"
+                        statusBanner = reason
                     )
+                }
+                if (cfg.role == AppRole.IFP && cfg.deviceId.isNotBlank() && cfg.casaOsApiToken.isNotBlank()) {
+                    for (url in baseUrls) {
+                        val res = apiClient.reportOtaResult(
+                            baseUrl = url,
+                            apiToken = cfg.casaOsApiToken,
+                            deviceId = cfg.deviceId,
+                            roomName = cfg.roomName,
+                            status = "FAILED",
+                            message = reason,
+                            appVersionCode = BuildConfig.VERSION_CODE
+                        )
+                        if (res is ApiResult.Success) break
+                    }
                 }
             }
         }

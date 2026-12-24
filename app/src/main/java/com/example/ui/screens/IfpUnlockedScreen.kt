@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -31,10 +33,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Description
@@ -179,6 +183,10 @@ fun IfpUnlockedScreen(
     var searchQuery by rememberSaveable(uiState.config.activeTeacherId) { mutableStateOf("") }
     var isSidebarCollapsed by rememberSaveable { mutableStateOf(false) }
 
+    BackHandler(enabled = selectedFolderFilter != FILTER_ALL) {
+        selectedFolderFilter = FILTER_ALL
+    }
+
     val folders = remember(uiState.teacherFolders) {
         uiState.teacherFolders.ifEmpty { listOf(TeacherFolderDto(id = "f_umum", name = "Umum")) }
     }
@@ -264,9 +272,13 @@ fun IfpUnlockedScreen(
                             if (hasPersonalTeacher) {
                                 MaterialsContentGrid(
                                     uiState = uiState,
+                                    folders = folders,
+                                    allMaterials = uiState.teacherMaterials,
                                     materials = filteredMaterials,
                                     folderNameMap = folderNameMap,
                                     selectedFolderFilter = selectedFolderFilter,
+                                    searchQuery = searchQuery,
+                                    onSelectFolder = { selectedFolderFilter = it },
                                     onRefresh = onRefreshTeacherMaterials,
                                     onOpenMaterial = onOpenTeacherMaterial,
                                     onSaveToIfp = onSaveTeacherMaterialToIfp
@@ -419,9 +431,13 @@ fun IfpUnlockedScreen(
                         ) {
                             MaterialsContentGrid(
                                 uiState = uiState,
+                                folders = folders,
+                                allMaterials = uiState.teacherMaterials,
                                 materials = filteredMaterials,
                                 folderNameMap = folderNameMap,
                                 selectedFolderFilter = selectedFolderFilter,
+                                searchQuery = searchQuery,
+                                onSelectFolder = { selectedFolderFilter = it },
                                 onRefresh = onRefreshTeacherMaterials,
                                 onOpenMaterial = onOpenTeacherMaterial,
                                 onSaveToIfp = onSaveTeacherMaterialToIfp
@@ -1195,13 +1211,33 @@ private fun CompactTopHeader(
 @Composable
 private fun MaterialsContentGrid(
     uiState: IfpGuardUiState,
+    folders: List<TeacherFolderDto>,
+    allMaterials: List<TeacherMaterialItemDto>,
     materials: List<TeacherMaterialItemDto>,
     folderNameMap: Map<String, String>,
     selectedFolderFilter: String,
+    searchQuery: String,
+    onSelectFolder: (String) -> Unit,
     onRefresh: () -> Unit,
     onOpenMaterial: (TeacherMaterialItemDto) -> Unit,
     onSaveToIfp: (TeacherMaterialItemDto) -> Unit
 ) {
+    val isInsideSpecificFolder =
+        selectedFolderFilter != FILTER_ALL && selectedFolderFilter != FILTER_RECENT
+    val trimmedQuery = searchQuery.trim().lowercase()
+    val visibleFolders = remember(folders, selectedFolderFilter, trimmedQuery) {
+        if (selectedFolderFilter != FILTER_ALL) {
+            emptyList()
+        } else if (trimmedQuery.isBlank()) {
+            folders
+        } else {
+            folders.filter { it.name.lowercase().contains(trimmedQuery) }
+        }
+    }
+    val folderCountMap = remember(allMaterials) {
+        allMaterials.groupingBy { it.folderId.ifBlank { "f_umum" } }.eachCount()
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         if (uiState.teacherMaterialError != null) {
             Surface(
@@ -1228,8 +1264,94 @@ private fun MaterialsContentGrid(
             }
         }
 
+        // Breadcrumb bar when browsing inside a specific teacher folder
+        if (isInsideSpecificFolder) {
+            val activeFolderTitle = folderNameMap[selectedFolderFilter] ?: "Folder"
+            Surface(
+                color = Color.White,
+                border = BorderStroke(1.dp, GoldOutlineSubtle),
+                shape = RoundedCornerShape(14.dp),
+                shadowElevation = 1.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = { onSelectFolder(FILTER_ALL) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = RoyalPrimaryContainer,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
+                            .testTag("breadcrumb_all_folders")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Kembali ke semua folder",
+                                tint = RoyalPrimaryBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Semua Folder",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = RoyalPrimaryOnContainer
+                            )
+                        }
+                    }
+
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = InkMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = KencanaGoldPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = activeFolderTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = RoyalPrimaryContainer
+                    ) {
+                        Text(
+                            text = "${materials.size} file",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = RoyalPrimaryOnContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         when {
-            uiState.isLoadingTeacherMaterials && materials.isEmpty() -> {
+            uiState.isLoadingTeacherMaterials && materials.isEmpty() && visibleFolders.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1244,7 +1366,7 @@ private fun MaterialsContentGrid(
                     }
                 }
             }
-            materials.isEmpty() -> {
+            materials.isEmpty() && visibleFolders.isEmpty() -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1292,15 +1414,32 @@ private fun MaterialsContentGrid(
                                 color = InkSecondary,
                                 textAlign = TextAlign.Center
                             )
-                            Button(
-                                onClick = onRefresh,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = RoyalPrimaryBlue),
-                                modifier = Modifier.height(48.dp)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Muat Ulang Materi")
+                                if (isInsideSpecificFolder) {
+                                    OutlinedButton(
+                                        onClick = { onSelectFolder(FILTER_ALL) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, RoyalPrimaryBlue.copy(alpha = 0.45f)),
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Semua Folder")
+                                    }
+                                }
+                                Button(
+                                    onClick = onRefresh,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = RoyalPrimaryBlue),
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Muat Ulang Materi")
+                                }
                             }
                         }
                     }
@@ -1308,7 +1447,7 @@ private fun MaterialsContentGrid(
             }
             else -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 300.dp),
+                    columns = GridCells.Adaptive(minSize = 290.dp),
                     contentPadding = PaddingValues(20.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1316,17 +1455,279 @@ private fun MaterialsContentGrid(
                         .fillMaxSize()
                         .testTag("teacher_materials_grid")
                 ) {
-                    items(materials, key = { it.id }) { item ->
-                        MaterialBootstrapCard(
-                            item = item,
-                            folderName = folderNameMap[item.folderId] ?: "Umum",
-                            isOfflineReady = item.id in uiState.cachedMaterialIds,
-                            onOpen = { onOpenMaterial(item) },
-                            onSaveToIfp = { onSaveToIfp(item) }
-                        )
+                    // Prominent First-Screen Folder Cards so teachers can open saved folders immediately after unlock
+                    if (visibleFolders.isNotEmpty()) {
+                        item(
+                            key = "section_folders_header",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            WorkspaceSectionHeader(
+                                icon = Icons.Rounded.Folder,
+                                iconTint = KencanaGoldPrimary,
+                                iconBg = KencanaGoldContainer,
+                                title = "Folder Materi Saya",
+                                badgeText = "${visibleFolders.size} folder",
+                                subtitle = "Ketuk folder untuk langsung membuka file materi di IFP tanpa perlu membuka web"
+                            )
+                        }
+                        items(visibleFolders, key = { "folder_${it.id}" }) { folder ->
+                            val fileCount = folderCountMap[folder.id] ?: 0
+                            FolderBootstrapCard(
+                                folder = folder,
+                                fileCount = fileCount,
+                                onClick = { onSelectFolder(folder.id) }
+                            )
+                        }
+                    }
+
+                    if (materials.isNotEmpty()) {
+                        if (visibleFolders.isNotEmpty()) {
+                            item(
+                                key = "section_files_header",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                Column {
+                                    HorizontalDivider(
+                                        color = GoldOutlineSubtle,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
+                                    )
+                                    WorkspaceSectionHeader(
+                                        icon = Icons.Rounded.FolderOpen,
+                                        iconTint = RoyalPrimaryBlue,
+                                        iconBg = RoyalPrimaryContainer,
+                                        title = if (trimmedQuery.isNotBlank()) "Hasil Pencarian Materi" else "Semua File Tersimpan",
+                                        badgeText = "${materials.size} file",
+                                        subtitle = "Ketuk Buka Materi untuk langsung menampilkan file di aplikasi IFP"
+                                    )
+                                }
+                            }
+                        }
+                        items(materials, key = { it.id }) { item ->
+                            MaterialBootstrapCard(
+                                item = item,
+                                folderName = folderNameMap[item.folderId] ?: "Umum",
+                                isOfflineReady = item.id in uiState.cachedMaterialIds,
+                                onOpen = { onOpenMaterial(item) },
+                                onSaveToIfp = { onSaveToIfp(item) }
+                            )
+                        }
+                    } else if (visibleFolders.isNotEmpty() && !uiState.isLoadingTeacherMaterials) {
+                        item(
+                            key = "empty_files_tip_card",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.White,
+                                border = BorderStroke(1.dp, GoldOutlineSubtle),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(RoyalPrimaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.FolderOpen,
+                                            contentDescription = null,
+                                            tint = RoyalPrimaryBlue,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Belum Ada File di Akun Anda",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = InkPrimary
+                                        )
+                                        Text(
+                                            text = "Unggah materi (PDF, PPTX, Word, Video, atau Tautan) dari HP/Laptop lewat Portal Guru (ifp.adminbkc.web.id/guru), lalu tekan Muat Ulang agar otomatis muncul di folder di atas.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = InkSecondary
+                                        )
+                                    }
+                                    Button(
+                                        onClick = onRefresh,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = RoyalPrimaryBlue),
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Muat Ulang")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceSectionHeader(
+    icon: ImageVector,
+    iconTint: Color,
+    iconBg: Color,
+    title: String,
+    badgeText: String,
+    subtitle: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(iconBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = InkPrimary
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = iconBg
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = iconTint,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = InkMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderBootstrapCard(
+    folder: TeacherFolderDto,
+    fileCount: Int,
+    onClick: () -> Unit
+) {
+    val hasFiles = fileCount > 0
+    val iconBg = if (hasFiles) KencanaGoldContainer else RoyalPrimaryContainer
+    val iconTint = if (hasFiles) KencanaGoldPrimary else RoyalPrimaryBlue
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hasFiles) KencanaGoldPrimary.copy(alpha = 0.28f) else GoldOutlineSubtle
+        ),
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .testTag("folder_card_${folder.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (hasFiles) Icons.Rounded.Folder else Icons.Rounded.FolderOpen,
+                    contentDescription = "Folder ${folder.name}",
+                    tint = iconTint,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = folder.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (hasFiles) {
+                        "$fileCount materi siap dibuka"
+                    } else {
+                        "Belum ada file di folder ini"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (hasFiles) InkSecondary else InkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (hasFiles) RoyalPrimaryContainer else Color(0xFFF1F5F9)
+            ) {
+                Text(
+                    text = "$fileCount",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (hasFiles) RoyalPrimaryOnContainer else InkMuted,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp)
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "Buka folder ${folder.name}",
+                tint = RoyalPrimaryBlue,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }

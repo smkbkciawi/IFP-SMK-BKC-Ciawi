@@ -36,23 +36,18 @@ jobs:
             yes | "$SDKMGR" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
           fi
 
-      - name: Prepare debug.keystore
+      - name: Prepare debug.keystore (Wajib Kunci Tetap Anti-Bentrok OTA)
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
+              echo "[OK] debug.keystore berhasil dipulihkan dari debug.keystore.base64 (tanda tangan tetap)."
             else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -keypass android \
-                -alias androiddebugkey \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=SMK BKC Ciawi,O=SMK Bhakti Kencana Ciawi,C=ID"
+              echo "::error::CRITICAL: File debug.keystore.base64 tidak ditemukan! Build dibatalkan agar tanda tangan APK tidak berubah (mencegah error 'paket sudah ada' saat update OTA)."
+              exit 1
             fi
           fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256|SHA1" || true
 
       - name: Setup Gradle caching
         uses: gradle/actions/setup-gradle@v4

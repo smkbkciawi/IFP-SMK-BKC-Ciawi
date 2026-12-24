@@ -444,6 +444,31 @@ class CasaOsApiClient {
         )
     }
 
+    suspend fun reportOtaResult(
+        baseUrl: String,
+        apiToken: String,
+        deviceId: String,
+        roomName: String,
+        status: String,
+        message: String,
+        appVersionCode: Int
+    ): ApiResult<OtaReportResponse> {
+        return post(
+            baseUrl = baseUrl,
+            path = "/api/ota/report",
+            apiToken = apiToken,
+            bodyObj = OtaReportRequest(
+                deviceId = deviceId,
+                roomName = roomName,
+                status = status,
+                message = message,
+                appVersionCode = appVersionCode
+            ),
+            bodyClass = OtaReportRequest::class.java,
+            responseClass = OtaReportResponse::class.java
+        )
+    }
+
     private suspend fun <R> get(
         baseUrl: String,
         path: String,
