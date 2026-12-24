@@ -38,12 +38,14 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Troubleshoot
@@ -75,6 +77,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -169,6 +172,8 @@ fun AdminSettingsScreen(
     onCleanDummyTeachersQuick: () -> Unit,
     onReleaseKioskMaintenance: () -> Unit,
     onReapplyKioskHardening: () -> Unit,
+    onSetIfpGuardEnabled: (Boolean) -> Unit = {},
+    onOpenNativeDesktop: () -> Unit = {},
     onPauseAppForMaintenance: (durationMinutes: Int) -> Unit = {},
     onResumeAppFromMaintenance: () -> Unit = {},
     onClearDeviceOwnerPermanently: () -> Unit = {},
@@ -374,6 +379,8 @@ fun AdminSettingsScreen(
                                     onChangeAdminPinQuick = onChangeAdminPinQuick,
                                     onCleanDummyTeachersQuick = onCleanDummyTeachersQuick,
                                     onDismissIssuedToken = onDismissIssuedToken,
+                                    onSetIfpGuardEnabled = onSetIfpGuardEnabled,
+                                    onOpenNativeDesktop = onOpenNativeDesktop,
                                     onPauseAppForMaintenance = onPauseAppForMaintenance,
                                     onResumeAppFromMaintenance = onResumeAppFromMaintenance,
                                     onShowMessage = onShowMessage,
@@ -420,6 +427,8 @@ fun AdminSettingsScreen(
                                     onScanQrPairing = openQrPairingScanner,
                                     onRunSyncDiagnostics = onRunSyncDiagnostics,
                                     onSetLockOnScreenOff = onSetLockOnScreenOff,
+                                    onSetIfpGuardEnabled = onSetIfpGuardEnabled,
+                                    onOpenNativeDesktop = onOpenNativeDesktop,
                                     onReleaseKioskMaintenance = onReleaseKioskMaintenance,
                                     onReapplyKioskHardening = onReapplyKioskHardening,
                                     onClearDeviceOwnerPermanently = onClearDeviceOwnerPermanently,
@@ -510,6 +519,8 @@ private fun AdminDashboardTab(
     onChangeAdminPinQuick: (String) -> Unit,
     onCleanDummyTeachersQuick: () -> Unit,
     onDismissIssuedToken: () -> Unit,
+    onSetIfpGuardEnabled: (Boolean) -> Unit,
+    onOpenNativeDesktop: () -> Unit,
     onPauseAppForMaintenance: (durationMinutes: Int) -> Unit,
     onResumeAppFromMaintenance: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -524,10 +535,8 @@ private fun AdminDashboardTab(
     var quickNewPin by remember { mutableStateOf("") }
     var quickPinError by remember { mutableStateOf<String?>(null) }
     var emergencyDurationMinutes by remember { mutableIntStateOf(120) }
-    var pauseDurationMinutes by remember { mutableIntStateOf(60) }
-    var showPauseConfirmDialog by remember { mutableStateOf(false) }
     var newTodoTitle by remember { mutableStateOf("") }
-    val classCount = maxOf(cfg.classRooms.size, 1)
+    val classCount = cfg.classRooms.size
     val unlockedCount = uiState.remoteDevices.count { !it.locked } +
         if (uiState.remoteDevices.isEmpty() && !cfg.isLocked) 1 else 0
     val isOnline = uiState.connectionState == ConnectionState.ONLINE
@@ -612,119 +621,96 @@ private fun AdminDashboardTab(
         }
     }
 
-    // Dedicated Pause / Maintenance Control Card (protected by Admin PIN / 6-digit TOTP gate)
+    // Unified Master ON / OFF Switch Card for IFP Guard
     val isPausedNow = cfg.isMaintenancePausedNow(uiState.currentTimeMillis)
+    val isGuardOn = !isPausedNow
     AdminLteCard(
-        title = "Matikan Sementara Aplikasi IFP (Mode Maintenance)",
-        accentColor = if (isPausedNow) AdminLteDanger else AdminLteInfo
+        title = "Saklar Utama Kunci IFP",
+        accentColor = if (isGuardOn) AdminLteInfo else AdminLteMuted,
+        trailing = {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (isGuardOn) AdminLteSuccessPillBg else AdminLteNeutralPillBg,
+                border = BorderStroke(1.dp, if (isGuardOn) AdminLteInfo else AdminLteBorder)
+            ) {
+                Text(
+                    text = if (isGuardOn) "ON · TERKUNCI" else "OFF · BEBAS ANDROID",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isGuardOn) AdminLteInfo else AdminLteMuted,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
     ) {
-        Text(
-            text = if (isPausedNow) {
-                "Status saat ini: NONAKTIF SEMENTARA. Layar Hisense bebas dipakai seperti Android biasa (tetap nonaktif meski di-restart)."
-            } else {
-                "Gunakan untuk servis, ujian khusus, atau jaga-jaga jika ingin menghentikan kunci layar sementara. Proteksi anti-uninstall tetap aman."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = AdminLteMuted
-        )
-
-        if (isPausedNow) {
-            Button(
-                onClick = onResumeAppFromMaintenance,
-                colors = ButtonDefaults.buttonColors(containerColor = AdminLteSuccess, contentColor = Color.White),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (isGuardOn) AdminLteSuccessPillBg.copy(alpha = 0.55f) else AdminLteCanvasBg,
+            border = BorderStroke(1.dp, if (isGuardOn) AdminLteInfo.copy(alpha = 0.45f) else AdminLteBorder)
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("admin_resume_app_protection_button")
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.size(8.dp))
-                Text("Aktifkan Kembali Kunci IFP Sekarang")
-            }
-        } else {
-            val pauseOptions = listOf(
-                60 to "1 Jam",
-                180 to "3 Jam",
-                720 to "12 Jam",
-                0 to "Tanpa Batas"
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                pauseOptions.forEach { (mins, label) ->
-                    FilterChip(
-                        selected = pauseDurationMinutes == mins,
-                        onClick = { pauseDurationMinutes = mins },
-                        label = { Text(label) },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("admin_pause_duration_$mins")
+                Icon(
+                    imageVector = Icons.Rounded.PowerSettingsNew,
+                    contentDescription = null,
+                    tint = if (isGuardOn) AdminLteInfo else AdminLteMuted,
+                    modifier = Modifier.size(28.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isGuardOn) "Sistem Kunci IFP Aktif (ON)" else "Sistem Kunci IFP Nonaktif (OFF)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AdminLteInk
+                    )
+                    Text(
+                        text = if (isGuardOn) {
+                            "Layar papan terkunci saat tidak dipakai guru & proteksi anti-oprek aktif. Geser saklar ke OFF kapan saja jika ingin memakai Android bebas."
+                        } else {
+                            "Kunci layar & kiosk dilepas. Papan Hisense bebas dipakai seperti Android biasa (tetap OFF meski di-restart sampai saklar digeser ON)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AdminLteMuted
                     )
                 }
+                Switch(
+                    checked = isGuardOn,
+                    onCheckedChange = { nextOn -> onSetIfpGuardEnabled(nextOn) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = AdminLteInfo,
+                        uncheckedThumbColor = Color.White,
+                        uncheckedTrackColor = AdminLteMuted.copy(alpha = 0.45f),
+                        uncheckedBorderColor = AdminLteBorder
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("master_ifp_guard_switch")
+                )
             }
-            OutlinedButton(
-                onClick = { showPauseConfirmDialog = true },
-                border = BorderStroke(1.2.dp, AdminLteDanger),
+        }
+
+        if (!isGuardOn) {
+            Button(
+                onClick = onOpenNativeDesktop,
+                colors = ButtonDefaults.buttonColors(containerColor = AdminLteInfo, contentColor = Color.White),
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .testTag("admin_pause_app_button")
+                    .testTag("open_hisense_desktop_from_switch_button")
             ) {
-                Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = AdminLteDanger, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.DesktopWindows, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.size(8.dp))
-                Text(
-                    text = "Matikan Sementara & Buka Desktop Hisense",
-                    color = AdminLteDanger,
-                    fontWeight = FontWeight.Bold
-                )
+                Text("Buka Desktop Android Hisense", fontWeight = FontWeight.Bold)
             }
         }
-    }
-
-    if (showPauseConfirmDialog) {
-        val selectedLabel = when (pauseDurationMinutes) {
-            60 -> "1 Jam (otomatis kunci lagi setelah 1 jam)"
-            180 -> "3 Jam (otomatis kunci lagi setelah 3 jam)"
-            720 -> "12 Jam (otomatis kunci lagi setelah 12 jam)"
-            else -> "Tanpa Batas (tetap nonaktif sampai Admin aktifkan lagi)"
-        }
-        AlertDialog(
-            onDismissRequest = { showPauseConfirmDialog = false },
-            icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AdminLteDanger) },
-            title = { Text("Matikan Sementara Aplikasi IFP?") },
-            text = {
-                Text(
-                    "Panel ${cfg.roomName} akan langsung keluar ke Desktop Hisense dan berhenti mengunci selama: $selectedLabel.\n\nAktivitas ini juga dicatat ke Telegram Admin."
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showPauseConfirmDialog = false
-                        onPauseAppForMaintenance(pauseDurationMinutes)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AdminLteDanger, contentColor = Color.White),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("confirm_pause_app_button")
-                ) {
-                    Text("Ya, Matikan Sementara")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showPauseConfirmDialog = false },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text("Batal")
-                }
-            }
-        )
     }
 
     // Active Device & Quick Role Card
@@ -1040,7 +1026,6 @@ private fun AdminDashboardTab(
             if (idx > 0) HorizontalDivider(color = AdminLteBorder)
             val actionLabel: String? = when (todo.id) {
                 "todo_change_pin" -> "Ganti PIN"
-                "todo_clean_dummy" -> "Hapus Dummy"
                 "todo_deploy_casaos" -> "Salin Skrip"
                 "todo_telegram_bot" -> "Salin Bot"
                 "todo_adb_kiosk" -> "Salin ADB"
@@ -1102,10 +1087,6 @@ private fun AdminDashboardTab(
                                     quickPinError = null
                                     showChangePinDialog = true
                                 }
-                                "todo_clean_dummy" -> {
-                                    onCleanDummyTeachersQuick()
-                                    onNavigate(AdminLteSection.TEACHERS)
-                                }
                                 "todo_deploy_casaos" -> {
                                     val script = CasaOsTemplates.buildOneClickPuttyInstaller(
                                         totpSecret = cfg.totpSecret,
@@ -1159,7 +1140,7 @@ Berikut panduan pemakaian aplikasi IFP SMK BKC Ciawi (3 langkah):
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Masukkan PIN Admin baru (4–8 angka, selain 1234) untuk mengganti PIN demo.",
+                            text = "Masukkan PIN Admin baru (4–8 angka).",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         OutlinedTextField(
@@ -1196,7 +1177,7 @@ Berikut panduan pemakaian aplikasi IFP SMK BKC Ciawi (3 langkah):
                         onClick = {
                             when {
                                 quickNewPin.length < 4 -> quickPinError = "Minimal 4 angka"
-                                quickNewPin == "1234" -> quickPinError = "Jangan gunakan PIN demo 1234"
+                                quickNewPin == "1234" -> quickPinError = "Gunakan PIN yang lebih aman"
                                 else -> {
                                     onChangeAdminPinQuick(quickNewPin)
                                     showChangePinDialog = false
@@ -1402,8 +1383,8 @@ private fun AdminClassesTab(
                 OutlinedTextField(
                     value = newClassName,
                     onValueChange = { newClassName = it.take(36) },
-                    label = { Text("Nama Kelas") },
-                    placeholder = { Text("Contoh: X Farmasi 1 / Lab Komputer") },
+                    label = { Text("Nama Kelas / Ruangan") },
+                    placeholder = { Text("Masukkan nama kelas atau ruangan") },
                     singleLine = true,
                     modifier = Modifier
                         .weight(1f)
@@ -1431,8 +1412,8 @@ private fun AdminClassesTab(
             OutlinedTextField(
                 value = newClassName,
                 onValueChange = { newClassName = it.take(36) },
-                label = { Text("Nama Kelas") },
-                placeholder = { Text("Contoh: X Farmasi 1 / Lab Komputer") },
+                label = { Text("Nama Kelas / Ruangan") },
+                placeholder = { Text("Masukkan nama kelas atau ruangan") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1598,6 +1579,8 @@ private fun AdminServerTab(
     onScanQrPairing: () -> Unit,
     onRunSyncDiagnostics: () -> Unit,
     onSetLockOnScreenOff: (Boolean) -> Unit,
+    onSetIfpGuardEnabled: (Boolean) -> Unit,
+    onOpenNativeDesktop: () -> Unit,
     onReleaseKioskMaintenance: () -> Unit,
     onReapplyKioskHardening: () -> Unit,
     onClearDeviceOwnerPermanently: () -> Unit,
@@ -1711,7 +1694,7 @@ private fun AdminServerTab(
             value = telegramBotUsername,
             onValueChange = { telegramBotUsername = it.removePrefix("@").take(40) },
             label = { Text("Username Bot Telegram (Opsional)") },
-            placeholder = { Text("Contoh: IfpSekolahBot") },
+            placeholder = { Text("Masukkan username bot tanpa @") },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -2203,34 +2186,111 @@ private fun AdminServerTab(
                 Text("Salin Perintah ADB")
             }
 
+            val isGuardOnServerTab = !cfg.isMaintenancePausedNow(uiState.currentTimeMillis)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = AdminLteCanvasBg,
+                border = BorderStroke(1.dp, AdminLteBorder)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Saklar Kunci IFP (${if (isGuardOnServerTab) "ON" else "OFF"})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = AdminLteInk
+                        )
+                        Text(
+                            text = if (isGuardOnServerTab) "Panel terkunci otomatis dan sinkron ke CasaOS." else "Panel dalam mode bebas Android.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AdminLteMuted
+                        )
+                    }
+                    Switch(
+                        checked = isGuardOnServerTab,
+                        onCheckedChange = { onSetIfpGuardEnabled(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = AdminLteInfo,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = AdminLteMuted.copy(alpha = 0.45f),
+                            uncheckedBorderColor = AdminLteBorder
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("server_tab_guard_switch")
+                    )
+                }
+            }
+
+            if (!isGuardOnServerTab) {
+                OutlinedButton(
+                    onClick = onOpenNativeDesktop,
+                    border = BorderStroke(1.dp, AdminLteInfo),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("server_tab_open_desktop_button")
+                ) {
+                    Icon(Icons.Rounded.DesktopWindows, contentDescription = null, tint = AdminLteInfo, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("Buka Desktop Android Hisense", color = AdminLteInfo, fontWeight = FontWeight.Bold)
+                }
+            }
+
             if (uiState.isDeviceOwner) {
                 var showClearOwnerDialog by remember { mutableStateOf(false) }
+                val isHardeningSwitchOn = uiState.isHardeningActive && !uiState.isMaintenanceUnlocked
 
-                if (uiState.isMaintenanceUnlocked || !uiState.isHardeningActive) {
-                    Button(
-                        onClick = onReapplyKioskHardening,
-                        colors = ButtonDefaults.buttonColors(containerColor = AdminLteSuccess, contentColor = Color.White),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = AdminLteCanvasBg,
+                    border = BorderStroke(1.dp, AdminLteBorder)
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("reapply_kiosk_hardening_button")
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text("Aktifkan Kembali Proteksi Penuh")
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onReleaseKioskMaintenance,
-                        border = BorderStroke(1.dp, AdminLteDanger),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("release_kiosk_maintenance_button")
-                    ) {
-                        Text("Lepas Blokir Anti-Oprek Sementara", color = AdminLteDanger)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Saklar Proteksi Anti-Oprek (${if (isHardeningSwitchOn) "ON" else "OFF"})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = AdminLteInk
+                            )
+                            Text(
+                                text = if (isHardeningSwitchOn) "Blokir factory reset, safe mode, & uninstall aktif." else "Blokir anti-oprek dilepas sementara untuk servis.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AdminLteMuted
+                            )
+                        }
+                        Switch(
+                            checked = isHardeningSwitchOn,
+                            onCheckedChange = { enable ->
+                                if (enable) onReapplyKioskHardening() else onReleaseKioskMaintenance()
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = AdminLteInfo,
+                                uncheckedThumbColor = Color.White,
+                                uncheckedTrackColor = AdminLteMuted.copy(alpha = 0.45f),
+                                uncheckedBorderColor = AdminLteBorder
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("anti_oprek_hardening_switch")
+                        )
                     }
                 }
 

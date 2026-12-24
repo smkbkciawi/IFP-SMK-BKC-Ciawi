@@ -77,7 +77,7 @@ services:
         } catch (e) { console.error('Load error:', e.message); }
 
         function slugClassId(name) {
-          return String(name || 'X-FARMASI-1').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'X-FARMASI-1';
+          return String(name || 'IFP-UNIT').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'IFP-UNIT';
         }
         function slugUsername(name) {
           return String(name || 'guru').trim().toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 24) || 'guru';
@@ -151,7 +151,7 @@ services:
         }
 
         function getDevice(id, roomName) {
-          const cleanId = String(id || 'X-FARMASI-1').toUpperCase().replace(/[^A-Z0-9-]/g, '-');
+          const cleanId = String(id || 'IFP-UNIT').toUpperCase().replace(/[^A-Z0-9-]/g, '-');
           if (!state.devices[cleanId]) {
             state.devices[cleanId] = { deviceId: cleanId, roomName: roomName || cleanId, locked: true, expiresAtMillis: 0, updatedAtMillis: Date.now(), lastSeenAtMillis: 0, offlineAlerted: false, source: 'init', activeTeacherName: '' };
           }
@@ -507,7 +507,7 @@ services:
           '<input id="apkFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-info" id="uploadApkBtn">Unggah APK ke Server</button></div><div id="apkHint" style="font-size:12px;color:#6B5F4D">File APK yang diunggah langsung bisa diunduh lewat tombol "Unduh Aplikasi APK" di bagian atas web.</div></div></div>',
           '<div class="card"><div class="card-h">Status Panel IFP Terbaru</div><div class="card-b"><table><thead><tr><th>Kelas</th><th>ID</th><th>Status</th><th>Aktif</th></tr></thead><tbody id="dashRows"></tbody></table></div></div></section>',
           '<section id="tab-classes" class="hide"><div class="card"><div class="card-h">Tambah Data Kelas</div><div class="card-b"><div class="row">',
-          '<input id="clsName" placeholder="Nama Kelas (mis. X Farmasi 1 / Lab Komputer)"><button class="btn btn-ok" id="addClsBtn">Simpan Kelas</button></div>',
+          '<input id="clsName" placeholder="Masukkan nama kelas atau ruangan"><button class="btn btn-ok" id="addClsBtn">Simpan Kelas</button></div>',
           '<table><thead><tr><th>Nama Kelas</th><th>ID Panel</th><th>Aksi</th></tr></thead><tbody id="clsRows"></tbody></table></div></div></section>',
           '<section id="tab-teachers" class="hide"><div class="card"><div class="card-h">Daftar Guru & Token Darurat Berjangka</div><div class="card-b"><div class="row">',
           '<input id="tName" placeholder="Nama Guru"><input id="tTok" placeholder="Token 6 digit (kosong=acak)" maxlength="6"><input id="tTg" placeholder="ID Telegram (opsional)"><select id="tDur" style="padding:9px 11px;border:1px solid #D9C58F;border-radius:6px;font-size:14px"><option value="0">Guru Tetap</option><option value="30">Darurat 30 mnt</option><option value="60">Darurat 1 jam</option><option value="120">Darurat 2 jam</option><option value="240">Darurat 4 jam</option><option value="1440">Darurat 1 hari</option><option value="10080">Darurat 7 hari</option></select><button class="btn btn-ok" id="addTBtn">Simpan / Buat Token</button></div>',
@@ -515,7 +515,7 @@ services:
           '<section id="tab-devices" class="hide"><div class="card"><div class="card-h"><span>Kontrol Jarak Jauh Panel IFP</span><button class="btn btn-err" id="lockAllBtn">Kunci Semua Panel</button></div><div class="card-b">',
           '<table><thead><tr><th>Kelas</th><th>Status</th><th>Pengguna</th><th>Aksi</th></tr></thead><tbody id="devRows"></tbody></table></div></div></section>',
           '<section id="tab-support" class="hide"><div class="card"><div class="card-h">Pesan Bantuan Guru (Tersinkron ke Bot Telegram)</div><div class="card-b"><div class="row">',
-          '<input id="supUser" placeholder="Username Guru (mis. busiti)"><input id="supTxt" placeholder="Tulis balasan Admin IT..."><button class="btn btn-ok" id="supSendBtn">Kirim Balasan</button></div>',
+          '<input id="supUser" placeholder="Username Guru"><input id="supTxt" placeholder="Tulis balasan Admin IT..."><button class="btn btn-ok" id="supSendBtn">Kirim Balasan</button></div>',
           '<table><thead><tr><th>Waktu</th><th>Guru</th><th>Kelas</th><th>Pengirim</th><th>Pesan</th></tr></thead><tbody id="supRows"></tbody></table></div></div></section>',
           '</main></div></div><script>',
           'let apiToken="";const $=id=>document.getElementById(id);',
@@ -577,7 +577,7 @@ services:
           '<div class="shell">',
           '<div id="gLogin" class="card" style="margin-top:3vh"><div style="display:flex;gap:8px;margin-bottom:14px"><span style="flex:1;text-align:center;padding:9px 10px;border-radius:8px;background:#B37400;color:#fff;font-weight:700;font-size:13px">Portal Guru</span><a href="/admin" style="flex:1;text-align:center;text-decoration:none;padding:9px 10px;border-radius:8px;background:#FEF4CC;color:#422900;border:1px solid #D9C58F;font-weight:700;font-size:13px">Admin Sekolah</a></div>',
           '<h2 style="margin:0 0 4px">Portal Guru IFP</h2><p class="muted" style="margin:0 0 14px">SMK Bhakti Kencana Ciawi · Buka & kunci layar IFP langsung dari browser HP/laptop tanpa install aplikasi.</p>',
-          '<div style="margin-bottom:10px"><input id="gUser" placeholder="Username Guru (mis. busiti)" autocomplete="username"></div>',
+          '<div style="margin-bottom:10px"><input id="gUser" placeholder="Masukkan username guru" autocomplete="username"></div>',
           '<div class="row"><input id="gPass" type="password" placeholder="Password / Token 6 digit" style="flex:1;min-width:160px" autocomplete="current-password"><button type="button" class="btn btn-sec" id="gTogglePass">Lihat</button></div>',
           '<label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#5D5242;margin:4px 0 14px;cursor:pointer"><input id="gRemember" type="checkbox" checked style="width:18px;height:18px">Ingat saya di browser ini</label>',
           '<button class="btn btn-gold" style="width:100%" id="gLoginBtn">Masuk Portal Guru</button><p id="gLoginErr" style="color:#C81E25;font-size:13px;margin:10px 0 0"></p></div>',
@@ -838,7 +838,7 @@ services:
               return send(res, 200, { classes: state.classes });
             }
             if (req.method === 'POST' && cleanPath === '/api/pair') {
-              const name = String(body.className || 'X Farmasi 1').trim();
+              const name = String(body.className || 'Ruang IFP').trim();
               const id = slugClassId(name);
               if (!state.classes.some(c => c.id === id)) state.classes.unshift({ id, name });
               markDeviceHeartbeat(getDevice(id, name));

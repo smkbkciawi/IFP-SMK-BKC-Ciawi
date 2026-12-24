@@ -165,7 +165,7 @@ let state = {
     otaWindowHoursWib: '15-22'
   }
 };
-const SERVER_VERSION = '3.8-classroom';
+const SERVER_VERSION = '3.9-switch';
 const DATA_BAK_FILE = DATA_FILE + '.bak';
 const TEACHER_MATERIALS_DIR = path.join(path.dirname(DATA_FILE), 'teacher-materials');
 const MAX_TEACHER_FILE_BYTES = 50 * 1024 * 1024;
@@ -292,7 +292,7 @@ function sanitizeClassRecord(c) {
   if (!c || typeof c !== 'object') return null;
   const name = String(c.name || '').trim();
   if (!name) return null;
-  const id = String(c.id || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || name.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'X-FARMASI-1';
+  const id = String(c.id || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || name.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'IFP-UNIT';
   return { id, name };
 }
 function sanitizeManagedApp(a) {
@@ -507,7 +507,7 @@ function getSchoolHoursWib() {
 }
 
 function slugClassId(name) {
-  return String(name || 'X-FARMASI-1').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'X-FARMASI-1';
+  return String(name || 'IFP-UNIT').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'IFP-UNIT';
 }
 function slugUsername(name) {
   return String(name || 'guru').trim().toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 24) || 'guru';
@@ -679,11 +679,11 @@ function resolveDeviceForAction(rawId, roomName) {
 }
 
 function getDevice(id, roomName) {
-  let decoded = String(id || 'X-FARMASI-1');
+  let decoded = String(id || 'IFP-UNIT');
   try { decoded = decodeURIComponent(decoded); } catch {}
-  const cleanId = decoded.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '-') || 'X-FARMASI-1';
+  const cleanId = decoded.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '-') || 'IFP-UNIT';
   if (!state.devices[cleanId]) {
-    state.devices[cleanId] = { deviceId: cleanId, roomName: roomName || cleanId, locked: true, expiresAtMillis: 0, updatedAtMillis: Date.now(), lastSeenAtMillis: 0, offlineAlerted: false, source: 'init', activeTeacherName: '', appVersionCode: 0, appVersionName: '', isDeviceOwner: false, otaTriggerId: 0 };
+    state.devices[cleanId] = { deviceId: cleanId, roomName: roomName || cleanId, locked: true, guardEnabled: true, guardUpdatedAtMillis: 0, expiresAtMillis: 0, updatedAtMillis: Date.now(), lastSeenAtMillis: 0, offlineAlerted: false, source: 'init', activeTeacherName: '', appVersionCode: 0, appVersionName: '', isDeviceOwner: false, otaTriggerId: 0 };
   }
   const d = state.devices[cleanId];
   if (typeof d.lastSeenAtMillis !== 'number') d.lastSeenAtMillis = 0;
@@ -692,8 +692,10 @@ function getDevice(id, roomName) {
   if (typeof d.appVersionName !== 'string') d.appVersionName = '';
   if (typeof d.isDeviceOwner !== 'boolean') d.isDeviceOwner = false;
   if (typeof d.otaTriggerId !== 'number') d.otaTriggerId = 0;
+  if (typeof d.guardEnabled !== 'boolean') d.guardEnabled = true;
+  if (typeof d.guardUpdatedAtMillis !== 'number') d.guardUpdatedAtMillis = 0;
   if (roomName) d.roomName = String(roomName);
-  if (!d.locked && d.expiresAtMillis > 0 && Date.now() >= d.expiresAtMillis) {
+  if (d.guardEnabled && !d.locked && d.expiresAtMillis > 0 && Date.now() >= d.expiresAtMillis) {
     d.locked = true; d.expiresAtMillis = 0; d.activeTeacherName = ''; d.updatedAtMillis = Date.now(); d.source = 'timeout';
     saveState();
   }
@@ -2226,6 +2228,17 @@ const ADMIN_HTML = [
   '.b-blue{background:var(--primary-soft);color:var(--primary-ink);border-color:#93C5FD}',
   '.b-red{background:var(--red-soft);color:var(--red-ink);border-color:#FCA5A5}',
   '.b-neu{background:var(--pill-bg);color:#334155;border-color:var(--border)}',
+  '.sw-wrap{display:inline-flex;align-items:center;gap:8px;padding:4px 10px 4px 12px;border-radius:999px;border:1.5px solid var(--border);background:#F8FAFC;cursor:pointer;user-select:none;min-height:38px;transition:all .15s}',
+  '.sw-wrap.is-on{background:#EFF6FF;border-color:#93C5FD}',
+  '.sw-lbl{font-size:11.5px;font-weight:800;letter-spacing:.25px;color:#475569;white-space:nowrap}',
+  '.sw-wrap.is-on .sw-lbl{color:var(--primary-dk)}',
+  '.sw{position:relative;display:inline-block;width:44px;height:24px;flex-shrink:0}',
+  '.sw input{opacity:0;width:0;height:0;min-width:0;padding:0;margin:0;position:absolute}',
+  '.sw-slider{position:absolute;inset:0;background:#CBD5E1;border-radius:999px;transition:.2s;box-shadow:inset 0 1px 3px rgba(15,23,42,.18)}',
+  '.sw-slider:before{content:"";position:absolute;height:18px;width:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 1px 4px rgba(15,23,42,.25)}',
+  '.sw input:checked+.sw-slider{background:var(--primary)}',
+  '.sw input:checked+.sw-slider:before{transform:translateX(20px)}',
+  '.sw input:disabled+.sw-slider{opacity:.6}',
   '.msg{padding:12px 14px;border-radius:12px;margin-bottom:12px;background:var(--gold-soft);color:var(--gold-ink);border:1px solid #FCD34D;font-size:13px;font-weight:600;line-height:1.55}',
   '.msg-blue{background:#EFF6FF;color:var(--primary-ink);border-color:#BFDBFE}',
   '.imp-box{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:13px 14px;background:#F8FAFC;border:1.5px dashed #93C5FD;border-radius:12px;margin-bottom:12px}',
@@ -2320,7 +2333,7 @@ const ADMIN_HTML = [
   '<div class="row" style="margin-bottom:0"><button class="btn btn-ok" style="flex:1" id="dashEmBtn"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M12.65 10A5.99 5.99 0 0 0 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6a5.99 5.99 0 0 0 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/></svg>Buat Token Darurat</button><button class="btn btn-out-red" style="flex:1" id="dashLockAllBtn"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>Kunci Semua Panel</button></div></div></div>',
   '<div class="card"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/></svg></span>Token Dinamis Panel IFP (TOTP Offline)</span><div class="item-acts"><span id="dashBotBadge" class="badge b-neu">Bot: Cek...</span><button class="btn btn-out btn-sm" id="toggleDashTotpBtn">Tampilkan</button></div></div><div class="card-b"><div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><strong id="dashTotpCode" class="totp-val">• • • • • •</strong><span id="dashTotpInfo" class="muted">Berlaku di semua panel kelas (tetap aktif meski Wi-Fi putus).</span></div></div></div>',
   '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M18 11v2h4v-2h-4zm-2 6.61c.96.71 2.21 1.65 3.2 2.39.4-.53.8-1.07 1.2-1.6-.99-.74-2.24-1.68-3.2-2.4-.4.54-.8 1.08-1.2 1.61zM20.4 5.6c-.4-.53-.8-1.07-1.2-1.6-.99.74-2.24 1.68-3.2 2.4.4.53.8 1.07 1.2 1.6.96-.72 2.21-1.65 3.2-2.4zM4 9c-1.1 0-2 .9-2 2v2c0 1.1.9 2 2 2h1v4h2v-4h1l5 3V6L8 9H4z"/></svg></span>Pengumuman Layar Kunci IFP 75"</span></div><div class="card-b"><div class="row" style="margin-bottom:0"><input id="annIn" placeholder="Info sekolah yang tampil di semua layar kunci IFP..."><button class="btn btn-ok" id="saveAnnBtn">Simpan Info</button></div></div></div>',
-  '<div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg></span>Status Panel Kelas (CasaOS Live)</span><button class="btn btn-out btn-sm" id="goDevicesBtn">Kelola Semua Panel</button></div><div class="card-b" id="dashRows"></div></div>',
+  '<div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg></span>Status Panel Kelas &amp; Saklar ON/OFF (CasaOS Live)</span><div class="item-acts"><button class="btn btn-ok btn-sm" id="dashGuardAllOnBtn">Saklar Semua ON</button><button class="btn btn-sec btn-sm" id="dashGuardAllOffBtn">Saklar Semua OFF</button><button class="btn btn-out btn-sm" id="goDevicesBtn">Kelola Semua</button></div></div><div class="card-b" id="dashRows"></div></div>',
   '<div id="pairCard" class="card acc-amber"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M3 11h8V3H3v8zm2-6h4v4H5V5zm8-2v8h8V3h-8zm6 6h-4V5h4v4zM3 21h8v-8H3v8zm2-6h4v4H5v-4zm13 2h-2v2h2v-2zm0-4h-2v2h2v-2zm2 2h-2v2h2v-2zm-4 0h-2v2h2v-2zm2 4h-2v2h2v-2zm2-2h-2v2h2v-2z"/></svg></span>Hubungkan APK Panel IFP (QR 1-Detik / Kode 6 Digit)</span><span id="pairStatusBadge" class="badge b-neu">Belum Aktif</span></div><div class="card-b">',
   '<div class="muted" style="margin-bottom:10px">Agar APK langsung sinkron daftar guru, kelas, dan token tanpa ketik API Token panjang: tekan tombol di bawah lalu <b>Scan QR</b> dari APK (atau ketik 6 angka / ketik <b>/pair</b> di Bot Telegram).</div>',
   '<div id="pairCodeBox" class="msg msg-blue hide" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><div id="pairQrWrap" style="width:116px;height:116px;background:#fff;padding:6px;border:2px solid var(--primary);border-radius:12px;flex-shrink:0"></div><div><div style="font-size:11px;font-weight:800;color:var(--primary-ink);text-transform:uppercase;letter-spacing:.4px">Scan QR ini dari APK atau ketik 6 angka:</div><strong id="pairCodeVal" class="totp-val">- - - - - -</strong><div id="pairCodeMeta" class="muted" style="margin-top:2px"></div></div></div><div class="item-acts"><button type="button" class="btn btn-info btn-sm" id="copyPairCodeBtn">Salin Kode</button><button type="button" class="btn btn-out-red btn-sm" id="revokePairCodeBtn">Batalkan</button></div></div>',
@@ -2330,7 +2343,7 @@ const ADMIN_HTML = [
   '<section id="tab-classes" class="hide">',
   '<div class="card"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M18 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 4h5v8l-2.5-1.5L6 12V4z"/></svg></span>Tambah / Impor Identitas Kelas</span><a class="btn btn-info btn-sm" href="/api/classes/template.csv">Unduh Template (.csv)</a></div><div class="card-b">',
   '<div class="muted" style="margin-bottom:10px">Kelas yang ditambahkan di sini <b>otomatis sinkron 2 arah</b> ke semua APK Panel IFP & Portal Guru.</div>',
-  '<div class="row"><input id="clsName" placeholder="Nama Kelas (mis. X Farmasi 1 / Lab Komputer)"><button class="btn btn-ok" id="addClsBtn">+ Tambah Kelas</button></div>',
+  '<div class="row"><input id="clsName" placeholder="Masukkan nama kelas atau ruangan"><button class="btn btn-ok" id="addClsBtn">+ Tambah Kelas</button></div>',
   '<div class="imp-box"><input id="clsImportFile" type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"><button class="btn btn-info" id="importClsBtn">Import Excel Kelas (.xlsx / .csv)</button></div></div></div>',
   '<div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg></span><span id="clsCountHdr">Daftar Kelas (0)</span></span></div><div class="card-b" id="clsRows"></div></div>',
   '</section>',
@@ -2342,7 +2355,7 @@ const ADMIN_HTML = [
   '<div id="credWrap" class="msg hide"><div id="credBox" style="white-space:pre-line;margin-bottom:8px"></div><div class="row" style="margin:0"><button class="btn btn-info btn-sm" id="copyCredsBtn">Salin Daftar Akun (WhatsApp)</button><button class="btn btn-ok btn-sm" id="printCredsBtn">Cetak Kartu Akses PDF (ID Card)</button></div></div></div></div>',
   '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V6h16v12zM6 10h2v2H6zm0 4h8v2H6zm10 0h2v2h-2zm-6-4h8v2h-8z"/></svg></span><span id="tCountHdr">Guru Terdaftar (0)</span></span><div class="item-acts"><button class="btn btn-out btn-sm" id="toggleAllTokBtn">Tampilkan Semua Token</button><button class="btn btn-info btn-sm" id="copyAllTeachersBtn">Salin Semua (WA)</button><button class="btn btn-sec btn-sm" id="exportTeachersCsvBtn">Unduh CSV</button><button class="btn btn-ok btn-sm" id="printAllCardsBtn">Cetak Semua Kartu PDF</button></div></div><div class="card-b" id="tRows"></div></div>',
   '</section>',
-  '<section id="tab-devices" class="hide"><div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg></span>Kontrol Jarak Jauh Panel IFP</span><button class="btn btn-err btn-sm" id="lockAllBtn">Kunci Semua Panel</button></div><div class="card-b" id="devRows"></div></div></section>',
+  '<section id="tab-devices" class="hide"><div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg></span>Kontrol Jarak Jauh &amp; Saklar ON/OFF Panel IFP</span><div class="item-acts"><button class="btn btn-ok btn-sm" id="devGuardAllOnBtn">Saklar Semua ON</button><button class="btn btn-sec btn-sm" id="devGuardAllOffBtn">Saklar Semua OFF</button><button class="btn btn-err btn-sm" id="lockAllBtn">Kunci Semua Panel</button></div></div><div class="card-b" id="devRows"></div></div></section>',
   '<section id="tab-apk" class="hide">',
   '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg></span>Unduh APK Panel IFP & Sinkron Otomatis GitHub</span><span id="apkStatusBadge" class="badge b-neu">Memeriksa...</span></div><div class="card-b">',
   '<div class="msg msg-blue"><b>Otomatis & Anti-Spam dari GitHub:</b> Server CasaOS mengecek APK baru tiap <b>1 jam</b>. Notifikasi & perintah update otomatis hanya dikirim <b>sekali</b> jika file APK benar-benar berubah (sidik jari SHA-256 berbeda). Klik <b>Tarik APK Terbaru dari GitHub</b> jika ingin cek langsung sekarang.</div>',
@@ -2352,25 +2365,25 @@ const ADMIN_HTML = [
   '<div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8l3 3 3-3a4.237 4.237 0 0 0-6 0zm-4-4l2 2a7.074 7.074 0 0 1 10 0l2-2C15.14 9.14 8.87 9.14 5 13z"/></svg></span>Pasang Massal Kiosk 1-Wi-Fi (Hisense 75WM61FE · Android 13)</span><span class="badge b-gold">Batch Wi-Fi · Wireless Pairing · USB</span></div><div class="card-b">',
   '<div class="msg msg-blue"><b>Cara Pasang Massal Tercepat untuk Unit Baru (1 Wi-Fi Sekolah):</b><br>1. Unduh <b>Installer Windows (.bat)</b> + <b>Template daftar_ifp.csv</b> (otomatis terisi semua kelas sekolah), lalu taruh di 1 folder.<br>2. <i>(Opsional)</i> Taruh semua file <b>.apk tambahan</b> sekolah (WPS Office, Chrome, dll.) ke dalam folder <b>apk_tambahan/</b> — otomatis ikut terpasang di semua IFP!<br>3. Di tiap Hisense baru: konek ke <b>Wi-Fi sekolah</b> & nyalakan <b>Wireless Debugging / Network ADB</b>.<br>4. Klik 2x <b>PASANG_KIOSK_IFP.bat</b> → pilih <b>[1] Batch Massal 1-Wi-Fi</b> (atau <b>[2] Android 13 Wireless Pairing Code</b> / <b>[3] IP:5555</b> / <b>[4] USB</b>) → semua IFP otomatis terpasang APK + Device Owner + Zero-Touch!</div>',
   '<div class="row"><button class="btn btn-ok" id="dlKioskBatBtn">Unduh Installer Windows (.bat)</button><button class="btn btn-info" id="dlKioskShBtn">Unduh Installer Linux / Mac (.sh)</button><button class="btn btn-out" id="dlKioskCsvBtn">Unduh Template daftar_ifp.csv</button><button class="btn btn-sec" id="copyBugjaegerBtn">Salin Perintah Bugjaeger (HP Android)</button></div>',
-  '<div class="row" style="margin-bottom:0"><input id="kioskRoomIn" placeholder="Nama Kelas untuk perintah cepat Bugjaeger HP (opsional, mis. X Farmasi 1)"></div>',
-  '<div class="muted" style="margin-top:8px"><b>Tip Jaga-Jaga:</b> Setelah aktif Kiosk, Admin tetap bisa mematikan sementara kunci aplikasi kapan saja dari <b>Menu Admin di layar IFP</b> (pakai PIN Admin atau Token Dinamis 6 digit) tanpa menghapus aplikasi.</div></div></div>',
+  '<div class="row" style="margin-bottom:0"><input id="kioskRoomIn" placeholder="Masukkan nama kelas atau ruangan untuk Bugjaeger"></div>',
+  '<div class="muted" style="margin-top:8px"><b>Tip Saklar ON/OFF:</b> Setelah aktif Kiosk, Admin tetap bisa mematikan atau menyalakan kunci IFP kapan saja lewat <b>Saklar ON/OFF</b> di Menu Admin layar IFP maupun dari Web Admin ini.</div></div></div>',
   '<div class="card acc-gold"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z"/></svg></span>Distribusi APK Sekolah (Silent-Install Otomatis via Wi-Fi)</span><span id="mAppCountBadge" class="badge b-blue">0 Aplikasi</span></div><div class="card-b">',
-  '<div class="msg"><b>App Store Internal Sekolah (Khusus Panel Device Owner):</b> Unggah APK pendukung belajar (mis. Chrome, WPS Office, GeoGebra, Aplikasi Ujian) di sini. Semua panel IFP yang sudah <b>Device Owner</b> akan otomatis mengunduh & <b>Silent-Install diam-diam lewat Wi-Fi</b> tanpa laptop, tanpa flashdisk, dan tanpa klik OK di kelas!</div>',
-  '<div class="row"><input id="mAppNameIn" placeholder="Nama Aplikasi (mis. WPS Office / Chrome — opsional, otomatis dari nama file)"><select id="mAppTargetSel" style="max-width:260px"><option value="ALL">Target: Semua Panel IFP</option></select></div>',
+  '<div class="msg"><b>App Store Internal Sekolah (Khusus Panel Device Owner):</b> Unggah APK pendukung belajar di sini. Semua panel IFP yang sudah <b>Device Owner</b> akan otomatis mengunduh & <b>Silent-Install diam-diam lewat Wi-Fi</b> tanpa laptop, tanpa flashdisk, dan tanpa klik OK di kelas.</div>',
+  '<div class="row"><input id="mAppNameIn" placeholder="Nama aplikasi (opsional, otomatis dari nama file)"><select id="mAppTargetSel" style="max-width:260px"><option value="ALL">Target: Semua Panel IFP</option></select></div>',
   '<div class="row"><input id="mAppFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-ok" id="uploadMAppBtn">Unggah & Sebarkan ke IFP</button></div>',
   '<div id="mAppUploadProg" class="muted hide" style="margin-bottom:10px;font-weight:700;color:var(--blue)"></div>',
   '<div id="mAppRows"></div></div></div>',
   '<div class="card"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/></svg></span>Unggah APK Utama IFP Manual (Cadangan Offline)</span></div><div class="card-b"><div class="row" style="margin-bottom:0"><input id="apkFileIn" type="file" accept=".apk,application/vnd.android.package-archive"><button class="btn btn-out" id="uploadApkBtn">Unggah APK Manual</button></div></div></div>',
   '</section>',
   '<section id="tab-support" class="hide"><div class="card acc-blue"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg></span>Pesan Bantuan Guru (Tersinkron ke Bot Telegram)</span></div><div class="card-b"><div class="row">',
-  '<input id="supUser" placeholder="Username Guru (mis. busiti)"><input id="supTxt" placeholder="Tulis balasan Admin IT..."><button class="btn btn-ok" id="supSendBtn">Kirim Balasan</button></div>',
+  '<input id="supUser" placeholder="Username guru tujuan"><input id="supTxt" placeholder="Tulis balasan Admin IT..."><button class="btn btn-ok" id="supSendBtn">Kirim Balasan</button></div>',
   '<div style="overflow-x:auto"><table><thead><tr><th>Waktu</th><th>Guru</th><th>Kelas</th><th>Pengirim</th><th>Pesan</th></tr></thead><tbody id="supRows"></tbody></table></div></div></div></section>',
   '<section id="tab-settings" class="hide">',
   '<div class="card"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg></span>Pengaturan Bot Telegram Admin IT</span><span id="tgStatusBadge" class="badge b-neu">Belum Diatur</span></div><div class="card-b">',
   '<div class="msg msg-blue"><b>Cara cepat menghubungkan Bot Telegram:</b><br>1. Buka Telegram → cari <b>@BotFather</b> → ketik <b>/newbot</b> → salin <b>HTTP API Token</b> ke kolom di bawah.<br>2. Buka bot baru Anda di Telegram → klik <b>Start</b> → ketik <b>/id</b> (atau cek via @userinfobot) untuk mendapatkan <b>Chat ID Admin</b> (angka saja).<br>3. Tekan <b>Simpan & Aktifkan Bot</b> lalu <b>Tes Kirim Telegram</b> — langsung aktif tanpa restart server!</div>',
   '<div class="row"><input id="setTgTok" type="password" placeholder="Token Bot Telegram dari @BotFather (kosongkan jika tidak diubah)"><button type="button" class="btn btn-sec" id="toggleSetTgBtn">Lihat</button></div>',
   '<div id="tgTokHint" class="muted" style="margin:-6px 0 12px">Status token: belum diisi</div>',
-  '<div class="row"><input id="setAdminIds" placeholder="Chat ID Admin Telegram (angka, pisah koma jika lebih dari satu, mis. 123456789)"></div>',
+  '<div class="row"><input id="setAdminIds" placeholder="Chat ID Admin Telegram (angka, pisahkan koma jika lebih dari satu)"></div>',
   '<div class="row" style="margin-bottom:0"><button class="btn btn-ok" id="saveTgBtn">Simpan & Aktifkan Bot</button><button class="btn btn-info" id="testTgBtn">Tes Kirim Telegram</button><button class="btn btn-out-red" id="clearTgBtn">Nonaktifkan Bot</button></div></div></div>',
   '<div class="card acc-amber"><div class="card-accent"></div><div class="card-h"><span class="card-ht"><span class="h-ic"><svg class="ic-sm" viewBox="0 0 24 24" fill="currentColor"><path d="M12 22c1.1 0 2-.9 2-2h-4a2 2 0 0 0 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg></span>Notifikasi Panel Offline, Jam Sekolah & Auto-Update OTA (WIB)</span></div><div class="card-b">',
   '<label style="display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;margin-bottom:10px;cursor:pointer"><input id="setOffAlert" type="checkbox" style="width:18px;height:18px;flex:0 0 auto;min-width:18px;accent-color:var(--primary)"> Kirim peringatan Telegram jika Panel IFP offline / kabel dicabut</label>',
@@ -2437,7 +2450,8 @@ const ADMIN_HTML = [
   'function openCardModal(items){if(!items||!items.length){flash("Belum ada guru untuk dicetak kartunya.");return;}cardDrafts=items.map(x=>{const u=String(x.username||"").toLowerCase();const exp=x.expiresAtMillis>0;return{id:x.id||"",name:x.name||"Guru",username:u,token:String(x.savedToken||x.token||knownTokens[x.id]||knownTokens[u]||""),badge:exp?"BERJANGKA":"GURU TETAP"};});renderCardModal();$("cardModal").classList.remove("hide");}',
   'let serverApkVerCode=0;',
   'function fmtVerTag(vn,vc){const c=Number(vc||0);if(!c)return "";const n=String(vn||("1."+c)).trim().replace(/^v/i,"");return "v"+n+" · BKC-"+c;}',
-  'function renderPanelList(box,devs,withDelete){box.textContent="";if(!devs.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada panel IFP yang melapor. Buat Kode Pairing 6 Digit di Dashboard lalu masukkan di APK Panel IFP agar otomatis tampil di sini.";box.appendChild(p);return;}devs.forEach(x=>{const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const t=document.createElement("div");t.className="item-title";t.textContent=x.roomName||x.deviceId;const s=document.createElement("div");s.className="item-sub";const vTag=fmtVerTag(x.appVersionName,x.appVersionCode);const vLabel=vTag?(" · "+vTag):"";s.textContent=x.deviceId+(x.activeTeacherName?(" · "+x.activeTeacherName):"")+vLabel;left.appendChild(t);left.appendChild(s);if(x.lastOtaError){const oe=document.createElement("div");oe.className="muted";oe.style.color="var(--red)";oe.style.fontWeight="700";oe.style.marginTop="3px";oe.textContent="OTA Gagal: "+x.lastOtaError;left.appendChild(oe);}const acts=document.createElement("div");acts.className="item-acts";acts.appendChild(mkBadge(x.locked?"Terkunci":("Terbuka"+(x.activeTeacherName?(" · "+x.activeTeacherName):"")),x.locked?"b-neu":"b-gold"));acts.appendChild(mkBadge(x.online?"Online":"Offline",x.online?"b-blue":"b-red"));if(x.isDeviceOwner)acts.appendChild(mkBadge("Kiosk","b-blue"));if(x.lastOtaError)acts.appendChild(mkBadge("OTA Gagal","b-red"));const needsOta=serverApkVerCode>0&&Number(x.appVersionCode||0)<serverApkVerCode;if(needsOta){acts.appendChild(mkBtn("Update APK","btn-ok btn-sm",async()=>{await api("/api/ota/trigger",{method:"POST",body:JSON.stringify({deviceId:x.deviceId})});flash("Perintah update OTA dikirim ke "+(x.roomName||x.deviceId)+" (otomatis jalan saat terkunci).");loadAll(false);}));}acts.appendChild(mkBtn("Buka","btn-info btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:0,teacherName:"Admin Web"})});flash("Panel "+(x.roomName||x.deviceId)+" dibuka (tanpa batas sampai dikunci)");loadAll();}));acts.appendChild(mkBtn("Kunci","btn-err btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_admin"})});flash("Panel "+(x.roomName||x.deviceId)+" dikunci");loadAll();}));if(withDelete){acts.appendChild(mkBtn("Hapus","btn-sec btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId),{method:"DELETE"});flash("Data panel dihapus");loadAll();}));}row.appendChild(left);row.appendChild(acts);box.appendChild(row);});}',
+  'function mkGuardSwitch(dev){const isOn=dev.guardEnabled!==false;const wrap=document.createElement("label");wrap.className="sw-wrap"+(isOn?" is-on":"");wrap.title=isOn?"Saklar Kunci IFP ON — klik untuk matikan (mode bebas Android)":"Saklar Kunci IFP OFF (bebas Android) — klik untuk aktifkan kembali";const lbl=document.createElement("span");lbl.className="sw-lbl";lbl.textContent=isOn?"Saklar ON":"Saklar OFF";const sw=document.createElement("span");sw.className="sw";const cb=document.createElement("input");cb.type="checkbox";cb.checked=isOn;const sl=document.createElement("span");sl.className="sw-slider";sw.appendChild(cb);sw.appendChild(sl);wrap.appendChild(lbl);wrap.appendChild(sw);cb.onchange=async()=>{const nextOn=cb.checked;cb.disabled=true;try{await api("/api/devices/"+encodeURIComponent(dev.deviceId)+"/guard-toggle",{method:"POST",body:JSON.stringify({enabled:nextOn,roomName:dev.roomName||dev.deviceId,reason:nextOn?"web_guard_on":"web_guard_off"})});flash("Saklar Kunci IFP "+(dev.roomName||dev.deviceId)+": "+(nextOn?"ON (Terkunci)":"OFF (Mode Bebas Android)"));loadAll(false);}catch(e){cb.checked=!nextOn;flash("Gagal mengubah saklar: "+e.message);}finally{cb.disabled=false;}};return wrap;}',
+  'function renderPanelList(box,devs,withDelete){box.textContent="";if(!devs.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada panel IFP yang melapor. Buat Kode Pairing 6 Digit di Dashboard lalu masukkan di APK Panel IFP agar otomatis tampil di sini.";box.appendChild(p);return;}devs.forEach(x=>{const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const t=document.createElement("div");t.className="item-title";t.textContent=x.roomName||x.deviceId;const s=document.createElement("div");s.className="item-sub";const vTag=fmtVerTag(x.appVersionName,x.appVersionCode);const vLabel=vTag?(" · "+vTag):"";s.textContent=x.deviceId+(x.activeTeacherName?(" · "+x.activeTeacherName):"")+vLabel;left.appendChild(t);left.appendChild(s);if(x.lastOtaError){const oe=document.createElement("div");oe.className="muted";oe.style.color="var(--red)";oe.style.fontWeight="700";oe.style.marginTop="3px";oe.textContent="OTA Gagal: "+x.lastOtaError;left.appendChild(oe);}const acts=document.createElement("div");acts.className="item-acts";const guardOn=x.guardEnabled!==false;acts.appendChild(mkGuardSwitch(x));acts.appendChild(mkBadge(!guardOn?"Bebas Android":(x.locked?"Terkunci":("Terbuka"+(x.activeTeacherName?(" · "+x.activeTeacherName):""))),!guardOn?"b-neu":(x.locked?"b-neu":"b-gold")));acts.appendChild(mkBadge(x.online?"Online":"Offline",x.online?"b-blue":"b-red"));if(x.isDeviceOwner)acts.appendChild(mkBadge("Kiosk","b-blue"));if(x.lastOtaError)acts.appendChild(mkBadge("OTA Gagal","b-red"));const needsOta=serverApkVerCode>0&&Number(x.appVersionCode||0)<serverApkVerCode;if(needsOta){acts.appendChild(mkBtn("Update APK","btn-ok btn-sm",async()=>{await api("/api/ota/trigger",{method:"POST",body:JSON.stringify({deviceId:x.deviceId})});flash("Perintah update OTA dikirim ke "+(x.roomName||x.deviceId)+" (otomatis jalan saat terkunci).");loadAll(false);}));}if(guardOn){acts.appendChild(mkBtn("Buka","btn-info btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/unlock",{method:"POST",body:JSON.stringify({durationMinutes:0,teacherName:"Admin Web"})});flash("Panel "+(x.roomName||x.deviceId)+" dibuka (tanpa batas sampai dikunci)");loadAll();}));acts.appendChild(mkBtn("Kunci","btn-err btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId)+"/lock",{method:"POST",body:JSON.stringify({reason:"web_admin"})});flash("Panel "+(x.roomName||x.deviceId)+" dikunci");loadAll();}));}if(withDelete){acts.appendChild(mkBtn("Hapus","btn-sec btn-sm",async()=>{await api("/api/devices/"+encodeURIComponent(x.deviceId),{method:"DELETE"});flash("Data panel dihapus");loadAll();}));}row.appendChild(left);row.appendChild(acts);box.appendChild(row);});}',
   'function openRfidModal(t){rfidTargetTeacher=t;$("rfidModalSub").textContent="Guru: "+t.name+" (@"+(t.username||"-")+")";$("rfidModalIn").value=t.savedRfid||"";$("rfidModalErr").textContent="";$("rfidModal").classList.remove("hide");setTimeout(()=>{const i=$("rfidModalIn");i.focus();i.select();},60);}',
   'function closeRfidModal(){rfidTargetTeacher=null;$("rfidModal").classList.add("hide");}',
   'function renderTeachersList(ts){const trw=$("tRows");trw.textContent="";if(!ts.length){const p=document.createElement("div");p.className="muted";p.textContent="Belum ada data guru. Tambahkan guru manual atau impor Excel (.xlsx/.csv).";trw.appendChild(p);return;}ts.forEach(x=>{const u=String(x.username||"").toLowerCase();const tok=String(x.savedToken||knownTokens[x.id]||knownTokens[u]||"");if(tok){knownTokens[x.id]=tok;if(u)knownTokens[u]=tok;}const rfid=String(x.savedRfid||"");const hasRfid=Boolean(rfid||x.rfidUidHash);const row=document.createElement("div");row.className="list-item";const left=document.createElement("div");const nm=document.createElement("div");nm.className="item-title";nm.textContent=x.name;const sub=document.createElement("div");sub.className="item-sub";const showTok=Boolean(tok&&(showAllSavedTokens||revealedTokIds[x.id]));const rfidTxt=hasRfid?(" · RFID: "+(rfid?(showTok?rfid:("••••"+rfid.slice(-4))):"Terdaftar")):"";sub.textContent="@"+(x.username||"-")+(x.telegramUserId?(" · TG: "+x.telegramUserId):"")+(tok?(" · Token: "+(showTok?tok:"••••••")):" · Token lama (tetap bisa login · klik Reset agar tampil permanen)")+rfidTxt;left.appendChild(nm);left.appendChild(sub);const acts=document.createElement("div");acts.className="item-acts";const exp=x.expiresAtMillis>0;const isExp=exp&&x.expiresAtMillis<=Date.now();const stTxt=!x.active?"Nonaktif":(exp?(isExp?"Kedaluwarsa":"Berjangka s.d. "+new Date(x.expiresAtMillis).toLocaleString("id-ID",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})):"Guru Tetap");acts.appendChild(mkBadge(stTxt,!x.active||isExp?"b-red":(exp?"b-gold":"b-blue")));if(hasRfid)acts.appendChild(mkBadge("RFID Aktif","b-gold"));if(tok){acts.appendChild(mkBtn(showTok?"Tutup":"Lihat","btn-out btn-sm",()=>{revealedTokIds[x.id]=!revealedTokIds[x.id];renderTeachersList(allTeachersCache);}));acts.appendChild(mkBtn("Salin","btn-sec btn-sm",async()=>{const txt="Portal Guru IFP SMK BKC ("+location.origin+"/guru)\\nNama: "+x.name+"\\nUsername: "+(x.username||"-")+"\\nToken: "+tok+(rfid?("\\nUID RFID: "+rfid):"");try{await navigator.clipboard.writeText(txt);flash("Token "+x.name+" ("+tok+") disalin!");}catch{flash(x.name+" | @"+x.username+" | Token: "+tok);}}));}acts.appendChild(mkBtn(hasRfid?"Ubah RFID":"Tap RFID","btn-out btn-sm",()=>openRfidModal(x)));acts.appendChild(mkBtn("Kartu PDF","btn-ok btn-sm",()=>openCardModal([x])));acts.appendChild(mkBtn("Reset Token","btn-info btn-sm",async()=>{const r=await api("/api/teachers/"+encodeURIComponent(x.id)+"/reset-token",{method:"POST"});if(r&&r.teacher){showCreds([Object.assign({id:x.id},r.teacher)]);flash("Token baru untuk "+r.teacher.name+" tersimpan permanen: "+r.teacher.token);loadAll(false);}}));acts.appendChild(mkBtn("Hapus","btn-out-red btn-sm",async()=>{await api("/api/teachers/"+encodeURIComponent(x.id),{method:"DELETE"});flash("Guru "+x.name+" dihapus");loadAll();}));row.appendChild(left);row.appendChild(acts);trw.appendChild(row);});}',
@@ -2476,6 +2490,11 @@ const ADMIN_HTML = [
   '$("closeDashEmBtn").onclick=()=>$("dashEmBox").classList.add("hide");',
   '$("dashLockAllBtn").onclick=async()=>{try{const r=await api("/api/devices/lock-all",{method:"POST",body:JSON.stringify({reason:"web_lock_all"})});flash("Semua panel dikunci ("+(r.lockedCount||0)+" panel)");loadAll(false);}catch(e){flash("Gagal mengunci semua panel: "+e.message);}};',
   '$("lockAllBtn").onclick=()=>$("dashLockAllBtn").click();',
+  'async function toggleAllGuards(enabled){try{const r=await api("/api/devices/guard-all",{method:"POST",body:JSON.stringify({enabled:Boolean(enabled),reason:enabled?"web_guard_all_on":"web_guard_all_off"})});flash("Saklar semua panel ("+(r.updatedCount||0)+" unit): "+(enabled?"ON (Terkunci)":"OFF (Bebas Android)"));loadAll(false);}catch(e){flash("Gagal mengubah saklar semua panel: "+e.message);}}',
+  'if($("dashGuardAllOnBtn"))$("dashGuardAllOnBtn").onclick=()=>toggleAllGuards(true);',
+  'if($("dashGuardAllOffBtn"))$("dashGuardAllOffBtn").onclick=()=>toggleAllGuards(false);',
+  'if($("devGuardAllOnBtn"))$("devGuardAllOnBtn").onclick=()=>toggleAllGuards(true);',
+  'if($("devGuardAllOffBtn"))$("devGuardAllOffBtn").onclick=()=>toggleAllGuards(false);',
   '$("copyGuruLinkBtn").onclick=async()=>{const u=location.origin+"/guru";try{await navigator.clipboard.writeText(u);flash("Link Portal Guru disalin: "+u);}catch{flash("Bagikan link Portal Guru: "+u);}};',
   '$("copyPortalBtn").onclick=()=>$("copyGuruLinkBtn").click();',
   '$("copyApkBtn").onclick=async()=>{const u=location.origin+"/download/apk";try{await navigator.clipboard.writeText(u);flash("Link Unduh APK disalin: "+u);}catch{flash("Link Unduh APK: "+u);}};',
@@ -2486,7 +2505,7 @@ const ADMIN_HTML = [
   '$("dlKioskBatBtn").onclick=()=>downloadAdminFile("/api/kiosk/installer.bat","PASANG_KIOSK_IFP.bat","PASANG_KIOSK_IFP.bat (Mode Batch 1-Wi-Fi + apk_tambahan) berhasil diunduh!");',
   '$("dlKioskShBtn").onclick=()=>downloadAdminFile("/api/kiosk/installer.sh","PASANG_KIOSK_IFP.sh","PASANG_KIOSK_IFP.sh (Mode Batch 1-Wi-Fi + apk_tambahan) berhasil diunduh!");',
   '$("dlKioskCsvBtn").onclick=()=>downloadAdminFile("/api/kiosk/daftar-ifp.csv","daftar_ifp.csv","Template daftar_ifp.csv berhasil diunduh! Isi IP Hisense tiap kelas lalu jalankan Mode Batch 1-Wi-Fi.");',
-  '$("copyBugjaegerBtn").onclick=async()=>{try{const rm=$("kioskRoomIn").value.trim()||"X Farmasi 1";const r=await api("/api/kiosk/bugjaeger?room="+encodeURIComponent(rm));const cmd=String(r.command||"");if(!cmd)throw new Error("Perintah kosong");try{await navigator.clipboard.writeText(cmd);flash("Perintah Bugjaeger 1-baris disalin untuk kelas "+rm+"! Tempel di tab Command Bugjaeger.");}catch{flash(cmd);}}catch(e){flash("Gagal membuat perintah Bugjaeger: "+e.message);}};',
+  '$("copyBugjaegerBtn").onclick=async()=>{try{const rm=$("kioskRoomIn").value.trim()||"Ruang IFP";const r=await api("/api/kiosk/bugjaeger?room="+encodeURIComponent(rm));const cmd=String(r.command||"");if(!cmd)throw new Error("Perintah kosong");try{await navigator.clipboard.writeText(cmd);flash("Perintah Bugjaeger 1-baris disalin untuk "+rm+"! Tempel di tab Command Bugjaeger.");}catch{flash(cmd);}}catch(e){flash("Gagal membuat perintah Bugjaeger: "+e.message);}};',
   '$("uploadMAppBtn").onclick=()=>{const f=$("mAppFileIn").files&&$("mAppFileIn").files[0];if(!f){flash("Pilih file .apk aplikasi sekolah terlebih dahulu.");return;}const nm=$("mAppNameIn").value.trim()||f.name.replace(/\\.apk$/i,"");const tgt=$("mAppTargetSel").value||"ALL";const btn=$("uploadMAppBtn"),prog=$("mAppUploadProg");btn.disabled=true;btn.textContent="Mengunggah...";prog.classList.remove("hide");prog.textContent="Mengunggah "+f.name+" (0%)...";const qs="?name="+encodeURIComponent(nm)+"&targetScope="+encodeURIComponent(tgt==="ALL"?"ALL":"SELECTED")+(tgt!=="ALL"?("&targetDeviceIds="+encodeURIComponent(tgt)):"");const xhr=new XMLHttpRequest();xhr.open("POST","/api/managed-apps/upload"+qs,true);xhr.withCredentials=true;const hdrs=adminHeaders("application/octet-stream");Object.keys(hdrs).forEach(k=>xhr.setRequestHeader(k,hdrs[k]));xhr.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.min(99,Math.round(e.loaded*100/e.total));prog.textContent="Mengunggah "+f.name+" ("+p+"% · "+(e.loaded/1048576).toFixed(1)+"/"+(e.total/1048576).toFixed(1)+" MB)...";}};xhr.onload=()=>{btn.disabled=false;btn.textContent="Unggah & Sebarkan ke IFP";prog.classList.add("hide");let d={};try{d=JSON.parse(xhr.responseText||"{}");}catch{}if(xhr.status>=200&&xhr.status<300&&d.ok){$("mAppFileIn").value="";$("mAppNameIn").value="";flash("APK "+(d.app&&d.app.name||nm)+" siap disebarkan! Semua panel IFP Device Owner akan otomatis Silent-Install lewat Wi-Fi.");loadAll(false);}else{flash("Gagal mengunggah APK sekolah: "+(d.error||("HTTP "+xhr.status)));}};xhr.onerror=()=>{btn.disabled=false;btn.textContent="Unggah & Sebarkan ke IFP";prog.classList.add("hide");flash("Koneksi terputus saat mengunggah APK sekolah.");};xhr.send(f);};',
   '$("restoreBackupBtn").onclick=async()=>{const f=$("restoreBackupFile").files&&$("restoreBackupFile").files[0];if(!f){flash("Pilih file backup-ifp-bkc.json terlebih dahulu");return;}const btn=$("restoreBackupBtn");btn.disabled=true;btn.textContent="Memulihkan...";try{const txt=await f.text();JSON.parse(txt);const r=await api("/api/restore",{method:"POST",body:txt});$("restoreBackupFile").value="";flash("Berhasil memulihkan "+r.teachersCount+" guru & "+r.classesCount+" kelas dari file backup! Otomatis tersinkron ke semua APK.");await loadAll(false);}catch(e){flash("Gagal memulihkan backup: "+e.message);}finally{btn.disabled=false;btn.textContent="Pulihkan Backup (.json)";}};',
   '$("saveTgBtn").onclick=async()=>{try{const telegramBotToken=$("setTgTok").value.trim();const adminChatIds=$("setAdminIds").value.trim();const payload={adminChatIds};if(telegramBotToken)payload.telegramBotToken=telegramBotToken;const r=await api("/api/settings",{method:"POST",body:JSON.stringify(payload)});$("setTgTok").value="";flash(r.botUsername?("Bot Telegram aktif: @"+r.botUsername+"! Coba tekan Tes Kirim Telegram."):(r.telegramError?("Tersimpan, tetapi cek token: "+r.telegramError):"Pengaturan Bot Telegram tersimpan."));loadAll(false);}catch(e){flash("Gagal menyimpan Bot Telegram: "+e.message);}};',
@@ -2657,7 +2676,7 @@ const TEACHER_HTML = [
   '<div class="login-brand"><img src="/icon.svg" alt="SMK BKC"><div><h1>Portal Guru IFP</h1><p>SMK Bhakti Kencana Ciawi · v' + SERVER_VERSION + '</p></div></div>',
   '<div class="seg"><span class="on">Portal Guru</span><a class="off" href="/admin">Admin Sekolah</a></div>',
   '<p style="margin:0 0 14px;font-size:13px;color:#475569;line-height:1.5">Masuk dengan akun guru Anda untuk mengunggah materi ajar pribadi, scan QR layar kelas, dan mengontrol Panel IFP 75".</p>',
-  '<div style="margin-bottom:12px"><label class="lbl" for="gUser">Username atau Nama Guru</label><input id="gUser" class="form-ctrl" autocomplete="username" placeholder="contoh: pakbudi"></div>',
+  '<div style="margin-bottom:12px"><label class="lbl" for="gUser">Username atau Nama Guru</label><input id="gUser" class="form-ctrl" autocomplete="username" placeholder="Masukkan username atau nama guru"></div>',
   '<div style="margin-bottom:10px"><label class="lbl" for="gPass">Token / Password Guru (6 digit)</label><div style="display:flex;gap:8px"><input id="gPass" class="form-ctrl" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Masukkan 6 angka token guru" style="flex:1"><button type="button" class="btn btn-outline btn-sm" id="gTogglePass">Lihat</button></div></div>',
   '<label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:#334155;margin:10px 0 16px;cursor:pointer"><input id="gRemember" type="checkbox" checked style="width:18px;height:18px;accent-color:#2563EB"> Ingat login saya di perangkat ini</label>',
   '<button class="btn btn-primary btn-block" id="gLoginBtn" type="button"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg> Masuk Portal Guru</button>',
@@ -2727,15 +2746,15 @@ const TEACHER_HTML = [
   '</div></nav></div>',
   '<div id="upModal" class="modal hide"><div class="modal-card"><div class="modal-hd"><h3><svg class="svg-ic" style="color:var(--primary)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg> Unggah File Materi</h3><button class="icon-btn" id="closeUpModal" type="button" style="width:36px;height:36px">✕</button></div>',
   '<div style="margin-bottom:12px"><label class="lbl" for="upFile">Pilih File (Maks. 50 MB: PDF, PPT, DOC, XLS, JPG, PNG, MP4, MP3, ZIP)</label><input id="upFile" type="file" class="form-ctrl" accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.webp,.mp4,.mp3,.txt,.zip"></div>',
-  '<div style="margin-bottom:12px"><label class="lbl" for="upTitle">Judul Materi (opsional, otomatis dari nama file)</label><input id="upTitle" class="form-ctrl" placeholder="Contoh: Modul Farmakologi Bab 3"></div>',
+  '<div style="margin-bottom:12px"><label class="lbl" for="upTitle">Judul Materi (opsional, otomatis dari nama file)</label><input id="upTitle" class="form-ctrl" placeholder="Masukkan judul materi (opsional)"></div>',
   '<div style="margin-bottom:12px"><label class="lbl" for="upFolder">Simpan ke Folder</label><select id="upFolder" class="form-ctrl"></select></div>',
   '<label style="display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border-radius:12px;background:var(--gold-soft);border:1px solid #FDE68A;margin-bottom:14px;cursor:pointer"><input id="upSecret" type="checkbox" style="width:18px;height:18px;margin-top:2px;accent-color:#B47408"><div><div style="font-size:13px;font-weight:800;color:#78350F">File Rahasia (Hapus Otomatis di IFP)</div><div style="font-size:11.5px;color:#92400E;margin-top:2px">Cocok untuk soal ujian/UTS/UAS. Cache file di IFP langsung dihapus begitu Anda mengunci layar.</div></div></label>',
   '<div id="upProgWrap" class="hide" style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-bottom:5px"><span id="upProgLbl">Mengunggah...</span><span id="upProgPct">0%</span></div><div class="prog"><div id="upProgBar" class="prog-fill" style="width:0%"></div></div></div>',
   '<div id="upErr" style="font-size:12.5px;font-weight:700;color:var(--danger);margin-bottom:10px"></div>',
   '<button class="btn btn-primary btn-block" id="doUploadBtn" type="button">Mulai Unggah ke Server Sekolah</button></div></div>',
   '<div id="lnkModal" class="modal hide"><div class="modal-card"><div class="modal-hd"><h3><svg class="svg-ic" style="color:var(--sky)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> Tambah Tautan Web (0 MB)</h3><button class="icon-btn" id="closeLnkModal" type="button" style="width:36px;height:36px">✕</button></div>',
-  '<div style="margin-bottom:12px"><label class="lbl" for="lnkTitle">Judul Tautan</label><input id="lnkTitle" class="form-ctrl" placeholder="Contoh: Video Praktikum YouTube / Slide Canva"></div>',
-  '<div style="margin-bottom:12px"><label class="lbl" for="lnkUrl">URL / Alamat Web (https://...)</label><input id="lnkUrl" class="form-ctrl" type="url" placeholder="https://www.youtube.com/watch?v=..."></div>',
+  '<div style="margin-bottom:12px"><label class="lbl" for="lnkTitle">Judul Tautan</label><input id="lnkTitle" class="form-ctrl" placeholder="Masukkan judul tautan materi"></div>',
+  '<div style="margin-bottom:12px"><label class="lbl" for="lnkUrl">URL / Alamat Web (https://...)</label><input id="lnkUrl" class="form-ctrl" type="url" placeholder="https://"></div>',
   '<div style="margin-bottom:14px"><label class="lbl" for="lnkFolder">Simpan ke Folder</label><select id="lnkFolder" class="form-ctrl"></select></div>',
   '<div id="lnkErr" style="font-size:12.5px;font-weight:700;color:var(--danger);margin-bottom:10px"></div>',
   '<button class="btn btn-primary btn-block" id="doAddLinkBtn" type="button">Simpan Tautan</button></div></div>',
@@ -2791,7 +2810,7 @@ const TEACHER_HTML = [
   'async function deleteMaterial(mid){const it=(matData.items||[]).find(x=>x.id===mid);if(!it||!confirm("Hapus materi \\""+it.title+"\\"?"))return;try{matData=await tApi("/api/teacher/materials/"+encodeURIComponent(mid),{method:"DELETE"});renderMaterialsUI();gFlash("Materi dihapus.");}catch(e){gFlash("Gagal menghapus: "+e.message);}}',
   'async function toggleSecretMaterial(mid){const it=(matData.items||[]).find(x=>x.id===mid);if(!it)return;try{matData=await tApi("/api/teacher/materials/"+encodeURIComponent(mid),{method:"PATCH",body:JSON.stringify({secretAutoClean:!it.secretAutoClean})});renderMaterialsUI();gFlash(it.secretAutoClean?"Status Rahasia dimatikan.":"Ditandai Rahasia (otomatis dibersihkan saat IFP dikunci).");}catch(e){gFlash("Gagal mengubah status: "+e.message);}}',
   'async function moveMaterialFolder(mid){const it=(matData.items||[]).find(x=>x.id===mid);if(!it)return;const flds=matData.folders||[];const listTxt=flds.map((f,i)=>(i+1)+". "+f.name).join("\\n");const pick=prompt("Pindahkan \\""+it.title+"\\" ke folder nomor berapa?\\n"+listTxt,"1");if(!pick)return;const idx=parseInt(pick,10)-1;if(isNaN(idx)||!flds[idx]){gFlash("Nomor folder tidak valid.");return;}try{matData=await tApi("/api/teacher/materials/"+encodeURIComponent(mid),{method:"PATCH",body:JSON.stringify({folderId:flds[idx].id})});renderMaterialsUI();gFlash("Dipindahkan ke folder "+flds[idx].name);}catch(e){gFlash("Gagal memindahkan: "+e.message);}}',
-  'async function createNewFolder(){const name=prompt("Nama folder baru (contoh: X Farmasi 1, Materi UTS, Praktikum):","");if(!name||!name.trim())return;try{const res=await tApi("/api/teacher/folders",{method:"POST",body:JSON.stringify({name:name.trim()})});matData=res;if(res.folder&&res.folder.id)selectedFolder=res.folder.id;switchTab("materials");renderMaterialsUI();gFlash("Folder \\""+name.trim()+"\\" dibuat.");}catch(e){gFlash(e.message||"Gagal membuat folder.");}}',
+  'async function createNewFolder(){const name=prompt("Masukkan nama folder baru:","");if(!name||!name.trim())return;try{const res=await tApi("/api/teacher/folders",{method:"POST",body:JSON.stringify({name:name.trim()})});matData=res;if(res.folder&&res.folder.id)selectedFolder=res.folder.id;switchTab("materials");renderMaterialsUI();gFlash("Folder \\""+name.trim()+"\\" dibuat.");}catch(e){gFlash(e.message||"Gagal membuat folder.");}}',
   'async function renameCurrentFolder(){if(selectedFolder==="ALL"||selectedFolder==="f_umum")return;const cur=folderNameById(selectedFolder);const next=prompt("Ubah nama folder:",cur);if(!next||!next.trim()||next.trim()===cur)return;try{matData=await tApi("/api/teacher/folders/"+encodeURIComponent(selectedFolder),{method:"PATCH",body:JSON.stringify({name:next.trim()})});renderMaterialsUI();gFlash("Nama folder diperbarui.");}catch(e){gFlash(e.message||"Gagal mengubah nama folder.");}}',
   'async function deleteCurrentFolder(){if(selectedFolder==="ALL"||selectedFolder==="f_umum")return;const cur=folderNameById(selectedFolder);if(!confirm("Hapus folder \\""+cur+"\\"? Semua file di dalamnya akan dipindahkan ke folder Umum."))return;try{matData=await tApi("/api/teacher/folders/"+encodeURIComponent(selectedFolder),{method:"DELETE"});selectedFolder="ALL";renderMaterialsUI();gFlash("Folder dihapus, isi dipindahkan ke Umum.");}catch(e){gFlash(e.message||"Gagal menghapus folder.");}}',
   'function openUploadModal(){$("upFile").value="";$("upTitle").value="";$("upSecret").checked=false;$("upErr").textContent="";$("upProgWrap").classList.add("hide");$("doUploadBtn").disabled=false;$("upModal").classList.remove("hide");}',
@@ -2976,11 +2995,11 @@ const httpServer = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && cleanPath === '/api/teachers/template.csv') {
     res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="template-guru-ifp-bkc.csv"' });
-    return res.end('\uFEFFNama Guru;Username;Token 6 Digit;UID Kartu RFID;ID Telegram\r\nIbu Siti Aminah;busiti;123456;0008451234;\r\nPak Budi Santoso;pakbudi;;0009123456;\r\n');
+    return res.end('\uFEFFNama Guru;Username;Token 6 Digit;UID Kartu RFID;ID Telegram\r\n');
   }
   if (req.method === 'GET' && cleanPath === '/api/classes/template.csv') {
     res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="template-kelas-ifp-bkc.csv"' });
-    return res.end('\uFEFFNama Kelas\r\nX Farmasi 1\r\nXI Keperawatan 1\r\nLab Komputer\r\n');
+    return res.end('\uFEFFNama Kelas\r\n');
   }
   if (req.method === 'GET' && (cleanPath === '/download/apk' || cleanPath === '/apk')) {
     const serveLocalApk = info => {
@@ -3351,15 +3370,14 @@ const httpServer = http.createServer((req, res) => {
     if (cleanPath === '/api/kiosk/daftar-ifp.csv') {
       const clsList = (Array.isArray(state.classes) && state.classes.length)
         ? state.classes.map(sanitizeClassRecord).filter(Boolean)
-        : [{ id: 'X-FARMASI-1', name: 'X Farmasi 1' }, { id: 'X-FARMASI-2', name: 'X Farmasi 2' }, { id: 'XI-PERAWAT-1', name: 'XI Perawat 1' }];
+        : [];
       const csvLines = [
         '# Daftar IFP untuk Pemasangan Massal 1-Wi-Fi (Hisense 75WM61FE)',
         '# Format tiap baris: IP_HISENSE,NAMA_KELAS (port default :5555 jika tidak ditulis)',
-        '# Contoh: 192.168.30.101,X Farmasi 1   atau   192.168.30.101:38421,X Farmasi 1',
         '# Baris yang diawali tanda # akan dilewati otomatis oleh installer.'
       ];
       clsList.forEach((c, idx) => {
-        csvLines.push('192.168.30.' + (101 + idx) + ',' + String(c.name || 'X Farmasi 1').replace(/[\r\n,]/g, ' '));
+        csvLines.push('192.168.30.' + (101 + idx) + ',' + String(c.name || 'Ruang IFP').replace(/[\r\n,]/g, ' '));
       });
       res.writeHead(200, {
         'Content-Type': 'text/csv; charset=utf-8',
@@ -3370,7 +3388,7 @@ const httpServer = http.createServer((req, res) => {
     }
 
     if (cleanPath === '/api/kiosk/bugjaeger') {
-      const roomRaw = String(url.searchParams.get('room') || 'X Farmasi 1').replace(/[\r\n"'`$;\\]/g, '').trim().slice(0, 48) || 'X Farmasi 1';
+      const roomRaw = String(url.searchParams.get('room') || 'Ruang IFP').replace(/[\r\n"'`$;\\]/g, '').trim().slice(0, 48) || 'Ruang IFP';
       const cmd =
         'dpm set-device-owner ' + receiver +
         ' && appops set ' + pkg + ' REQUEST_INSTALL_PACKAGES allow' +
@@ -3468,9 +3486,7 @@ const httpServer = http.createServer((req, res) => {
         ':mode_batch',
         'if not exist "%~dp0daftar_ifp.csv" (',
         '  echo # Format: IP_HISENSE,NAMA_KELAS > "%~dp0daftar_ifp.csv"',
-        '  echo 192.168.30.101,X Farmasi 1 >> "%~dp0daftar_ifp.csv"',
-        '  echo 192.168.30.102,X Farmasi 2 >> "%~dp0daftar_ifp.csv"',
-        '  echo [INFO] File daftar_ifp.csv baru saja dibuat otomatis. Edit dulu isi IP ^& Nama Kelas lalu jalankan ulang script ini.',
+        '  echo [INFO] File daftar_ifp.csv baru saja dibuat otomatis. Isi IP ^& Nama Kelas lalu jalankan ulang script ini.',
         '  echo        Atau unduh daftar_ifp.csv yang sudah terisi semua kelas dari Web Admin CasaOS.',
         '  pause',
         '  exit /b 0',
@@ -3485,7 +3501,7 @@ const httpServer = http.createServer((req, res) => {
         '  if not "!RAW_IP!"=="" if not "!RAW_IP:~0,1!"=="#" (',
         '    set "TARGET_IP=!RAW_IP: =!"',
         '    if "!TARGET_IP::=!"=="!TARGET_IP!" set "TARGET_IP=!TARGET_IP!:5555"',
-        '    if "!RAW_ROOM!"=="" set "RAW_ROOM=X Farmasi 1"',
+        '    if "!RAW_ROOM!"=="" set "RAW_ROOM=Ruang IFP"',
         '    echo.',
         '    echo -----------------------------------------------------------------------',
         '    echo [PANEL] !RAW_ROOM!  ^|  !TARGET_IP!',
@@ -3507,20 +3523,20 @@ const httpServer = http.createServer((req, res) => {
         'echo.',
         'echo Di Hisense: buka Developer Options ^> Wireless Debugging ^> Pair device with pairing code.',
         'set "PAIR_ADDR="',
-        'set /p "PAIR_ADDR=Masukkan IP:Port Pairing (contoh 192.168.30.50:37421): "',
+        'set /p "PAIR_ADDR=Masukkan IP:Port Pairing: "',
         'set "PAIR_CODE="',
         'set /p "PAIR_CODE=Masukkan 6 digit Kode Pairing Wi-Fi: "',
         'if not "!PAIR_ADDR!"=="" if not "!PAIR_CODE!"=="" (',
         '  "!ADB_BIN!" pair !PAIR_ADDR! !PAIR_CODE!',
         ')',
         'set "IFP_IP="',
-        'set /p "IFP_IP=Masukkan IP:Port Koneksi di layar Wireless Debugging (contoh 192.168.30.50:41235): "',
+        'set /p "IFP_IP=Masukkan IP:Port Koneksi di layar Wireless Debugging: "',
         'if "!IFP_IP!"=="" (echo [GAGAL] IP:Port koneksi kosong. & pause & exit /b 1)',
         'if "!IFP_IP::=!"=="!IFP_IP!" set "IFP_IP=!IFP_IP!:5555"',
         '"!ADB_BIN!" connect !IFP_IP!',
         'set "ROOM_NAME="',
-        'set /p "ROOM_NAME=Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): "',
-        'if "!ROOM_NAME!"=="" set "ROOM_NAME=X Farmasi 1"',
+        'set /p "ROOM_NAME=Masukkan Nama Kelas / Ruangan: "',
+        'if "!ROOM_NAME!"=="" set "ROOM_NAME=Ruang IFP"',
         'call :install_one_device "!IFP_IP!" "!ROOM_NAME!"',
         'pause',
         'endlocal',
@@ -3528,7 +3544,7 @@ const httpServer = http.createServer((req, res) => {
         '',
         ':mode_wifi_direct',
         'set "IFP_IP="',
-        'set /p "IFP_IP=Masukkan IP Hisense (contoh 192.168.30.50 atau 192.168.30.50:5555): "',
+        'set /p "IFP_IP=Masukkan IP Hisense (IP atau IP:5555): "',
         'if "!IFP_IP!"=="" (echo [GAGAL] IP Hisense kosong. & pause & exit /b 1)',
         'if "!IFP_IP::=!"=="!IFP_IP!" set "IFP_IP=!IFP_IP!:5555"',
         '"!ADB_BIN!" connect !IFP_IP!',
@@ -3536,8 +3552,8 @@ const httpServer = http.createServer((req, res) => {
         'echo Jika status "unauthorized", ketuk IZINKAN di layar Hisense lalu tekan Enter.',
         'pause',
         'set "ROOM_NAME="',
-        'set /p "ROOM_NAME=Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): "',
-        'if "!ROOM_NAME!"=="" set "ROOM_NAME=X Farmasi 1"',
+        'set /p "ROOM_NAME=Masukkan Nama Kelas / Ruangan: "',
+        'if "!ROOM_NAME!"=="" set "ROOM_NAME=Ruang IFP"',
         'call :install_one_device "!IFP_IP!" "!ROOM_NAME!"',
         'pause',
         'endlocal',
@@ -3548,8 +3564,8 @@ const httpServer = http.createServer((req, res) => {
         'echo Jika status "unauthorized", ketuk IZINKAN / ALLOW USB DEBUGGING di layar Hisense lalu tekan Enter.',
         'pause',
         'set "ROOM_NAME="',
-        'set /p "ROOM_NAME=Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): "',
-        'if "!ROOM_NAME!"=="" set "ROOM_NAME=X Farmasi 1"',
+        'set /p "ROOM_NAME=Masukkan Nama Kelas / Ruangan: "',
+        'if "!ROOM_NAME!"=="" set "ROOM_NAME=Ruang IFP"',
         'call :install_one_device "" "!ROOM_NAME!"',
         'pause',
         'endlocal',
@@ -3690,8 +3706,8 @@ const httpServer = http.createServer((req, res) => {
       'case "${CONN_MODE:-1}" in',
       '  1)',
       '    if [ ! -f "./daftar_ifp.csv" ]; then',
-      '      printf "# Format: IP_HISENSE,NAMA_KELAS\\n192.168.30.101,X Farmasi 1\\n192.168.30.102,X Farmasi 2\\n" > "./daftar_ifp.csv"',
-      '      echo "[INFO] daftar_ifp.csv baru dibuat. Edit IP tiap kelas lalu jalankan ulang script ini."',
+      '      printf "# Format: IP_HISENSE,NAMA_KELAS\\n" > "./daftar_ifp.csv"',
+      '      echo "[INFO] daftar_ifp.csv baru dibuat. Isi IP & Nama Kelas lalu jalankan ulang script ini."',
       '      exit 0',
       '    fi',
       '    OK_CNT=0; FAIL_CNT=0',
@@ -3701,7 +3717,7 @@ const httpServer = http.createServer((req, res) => {
       '      [ -z "$RAW_IP" ] && continue',
       '      case "$RAW_IP" in \\#*) continue ;; esac',
       '      case "$RAW_IP" in *:*) TARGET_IP="$RAW_IP" ;; *) TARGET_IP="${RAW_IP}:5555" ;; esac',
-      '      [ -z "$RAW_ROOM" ] && RAW_ROOM="X Farmasi 1"',
+      '      [ -z "$RAW_ROOM" ] && RAW_ROOM="Ruang IFP"',
       '      echo "-----------------------------------------------------------------------"',
       '      echo "[PANEL] ${RAW_ROOM} | ${TARGET_IP}"',
       '      if adb connect "$TARGET_IP" && install_one_device "$TARGET_IP" "$RAW_ROOM" "${ADMIN_PIN:-}"; then',
@@ -3713,29 +3729,29 @@ const httpServer = http.createServer((req, res) => {
       '    echo "BATCH SELESAI! Berhasil: ${OK_CNT} panel | Gagal: ${FAIL_CNT} panel"',
       '    ;;',
       '  2)',
-      '    read -r -p "Masukkan IP:Port Pairing (contoh 192.168.30.50:37421): " PAIR_ADDR',
+      '    read -r -p "Masukkan IP:Port Pairing: " PAIR_ADDR',
       '    read -r -p "Masukkan 6 digit Kode Pairing Wi-Fi: " PAIR_CODE',
       '    if [ -n "$PAIR_ADDR" ] && [ -n "$PAIR_CODE" ]; then adb pair "$PAIR_ADDR" "$PAIR_CODE"; fi',
       '    read -r -p "Masukkan IP:Port Koneksi Wireless Debugging: " IFP_IP',
       '    case "$IFP_IP" in *:*) ;; *) IFP_IP="${IFP_IP}:5555" ;; esac',
       '    adb connect "$IFP_IP"',
-      '    read -r -p "Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): " ROOM_NAME || true',
-      '    install_one_device "$IFP_IP" "${ROOM_NAME:-X Farmasi 1}" "${ADMIN_PIN:-}"',
+      '    read -r -p "Masukkan Nama Kelas / Ruangan: " ROOM_NAME || true',
+      '    install_one_device "$IFP_IP" "${ROOM_NAME:-Ruang IFP}" "${ADMIN_PIN:-}"',
       '    ;;',
       '  3)',
-      '    read -r -p "Masukkan IP Hisense (contoh 192.168.30.50): " IFP_IP',
+      '    read -r -p "Masukkan IP Hisense: " IFP_IP',
       '    case "$IFP_IP" in *:*) ;; *) IFP_IP="${IFP_IP}:5555" ;; esac',
       '    adb connect "$IFP_IP"',
       '    adb devices',
       '    read -r -p "Pastikan status device (Allow di layar jika unauthorized), lalu tekan Enter..." _ || true',
-      '    read -r -p "Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): " ROOM_NAME || true',
-      '    install_one_device "$IFP_IP" "${ROOM_NAME:-X Farmasi 1}" "${ADMIN_PIN:-}"',
+      '    read -r -p "Masukkan Nama Kelas / Ruangan: " ROOM_NAME || true',
+      '    install_one_device "$IFP_IP" "${ROOM_NAME:-Ruang IFP}" "${ADMIN_PIN:-}"',
       '    ;;',
       '  *)',
       '    adb devices',
       '    read -r -p "Pastikan Hisense muncul status device (Allow di layar jika unauthorized), lalu tekan Enter..." _ || true',
-      '    read -r -p "Masukkan Nama Kelas / Ruangan (contoh: X Farmasi 1): " ROOM_NAME || true',
-      '    install_one_device "" "${ROOM_NAME:-X Farmasi 1}" "${ADMIN_PIN:-}"',
+      '    read -r -p "Masukkan Nama Kelas / Ruangan: " ROOM_NAME || true',
+      '    install_one_device "" "${ROOM_NAME:-Ruang IFP}" "${ADMIN_PIN:-}"',
       '    ;;',
       'esac'
     ];
@@ -4406,7 +4422,7 @@ const httpServer = http.createServer((req, res) => {
       return send(res, 200, { ok: true, active: true, code: p.code, expiresAtMillis: p.expiresAtMillis, validMinutes: 10 });
     }
     if (req.method === 'POST' && cleanPath === '/api/pair') {
-      const name = String(body.className || 'X Farmasi 1').trim();
+      const name = String(body.className || 'Ruang IFP').trim();
       const id = slugClassId(name);
       if (!state.classes.some(c => c.id === id)) state.classes.unshift({ id, name });
       markDeviceHeartbeat(getDevice(id, name));
@@ -4415,7 +4431,7 @@ const httpServer = http.createServer((req, res) => {
     }
     if (req.method === 'POST' && cleanPath === '/api/sync') {
       const roomName = String(body.roomName || '').trim();
-      const devId = slugClassId(body.deviceId || roomName || 'X-FARMASI-1');
+      const devId = slugClassId(body.deviceId || roomName || 'IFP-UNIT');
       const forceMerge = Boolean(body.forceMerge);
       let mutated = false;
       if (roomName) {
@@ -4816,6 +4832,25 @@ const httpServer = http.createServer((req, res) => {
       notifyAdmins('🔒 Darurat: Semua panel IFP (' + keys.length + ') berhasil dikunci.');
       return send(res, 200, { lockedCount: keys.length });
     }
+    if (req.method === 'POST' && cleanPath === '/api/devices/guard-all') {
+      const enabled = body.enabled !== false;
+      const nowMs = Date.now();
+      const keys = Object.keys(state.devices);
+      for (const k of keys) {
+        const d = getDevice(k);
+        d.guardEnabled = enabled;
+        d.guardUpdatedAtMillis = nowMs;
+        d.locked = enabled;
+        d.expiresAtMillis = 0;
+        d.activeTeacherName = '';
+        d.activeTeacherId = '';
+        d.updatedAtMillis = nowMs;
+        d.source = String(body.reason || (enabled ? 'web_guard_all_on' : 'web_guard_all_off'));
+      }
+      saveState();
+      notifyAdmins((enabled ? '🔛 Saklar Kunci IFP SEMUA PANEL: ON (' : '📴 Saklar Kunci IFP SEMUA PANEL: OFF · Bebas Android (') + keys.length + ' panel).');
+      return send(res, 200, { ok: true, guardEnabled: enabled, guardUpdatedAtMillis: nowMs, updatedCount: keys.length });
+    }
     if (req.method === 'POST' && cleanPath === '/api/ota/trigger') {
       const apk = resolveApkInfo();
       if (!apk.available || !apk.filePath) {
@@ -4880,10 +4915,25 @@ const httpServer = http.createServer((req, res) => {
       return send(res, 200, { ok: true, app: cur, apps: summarizeManagedAppsForAdmin() });
     }
     if (parts[0] === 'api' && parts[1] === 'devices' && parts[2]) {
-      const isActionRoute = req.method === 'POST' && (parts[3] === 'unlock' || parts[3] === 'lock' || parts[3] === 'qr-unlock');
+      const isActionRoute = req.method === 'POST' && (parts[3] === 'unlock' || parts[3] === 'lock' || parts[3] === 'qr-unlock' || parts[3] === 'guard-toggle');
       const dev = isActionRoute
         ? resolveDeviceForAction(parts[2], body.roomName || url.searchParams.get('roomName') || '')
         : getDevice(parts[2], body.roomName || url.searchParams.get('roomName') || '');
+      if (req.method === 'POST' && parts[3] === 'guard-toggle') {
+        const enabled = body.enabled !== false;
+        const nowMs = Date.now();
+        dev.guardEnabled = enabled;
+        dev.guardUpdatedAtMillis = nowMs;
+        dev.locked = enabled;
+        dev.expiresAtMillis = 0;
+        dev.activeTeacherName = '';
+        dev.activeTeacherId = '';
+        dev.updatedAtMillis = nowMs;
+        dev.source = String(body.reason || (enabled ? 'web_guard_on' : 'web_guard_off'));
+        saveState();
+        notifyAdmins((enabled ? '🔛 Saklar Kunci IFP ON: ' : '📴 Saklar Kunci IFP OFF (Bebas Android): ') + (dev.roomName || dev.deviceId));
+        return send(res, 200, { ok: true, deviceId: dev.deviceId, roomName: dev.roomName, guardEnabled: dev.guardEnabled, guardUpdatedAtMillis: dev.guardUpdatedAtMillis, device: dev });
+      }
       if (req.method === 'GET' && parts[3] === 'status') {
         const qVerCode = Number(url.searchParams.get('appVersionCode') || 0);
         const qVerName = String(url.searchParams.get('appVersionName') || '').trim();

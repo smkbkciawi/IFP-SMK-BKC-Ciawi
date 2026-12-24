@@ -275,6 +275,8 @@ private fun IfpGuardAppRoot(
                         onReapplyKioskHardening = viewModel::reapplyKioskHardening,
                         onPauseAppForMaintenance = viewModel::pauseAppForMaintenance,
                         onResumeAppFromMaintenance = { viewModel.resumeAppFromMaintenance() },
+                        onSetIfpGuardEnabled = { enabled -> viewModel.setIfpGuardEnabled(enabled) },
+                        onOpenNativeDesktop = onMinimizeToUseIfp,
                         onClearDeviceOwnerPermanently = viewModel::clearDeviceOwnerPermanently,
                         onInstallAppUpdate = viewModel::installAvailableAppUpdate,
                         onSave = viewModel::saveAdminSettings,

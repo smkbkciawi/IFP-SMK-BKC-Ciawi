@@ -93,9 +93,15 @@ object KioskController {
         }.getOrDefault(false)
     }
 
+    data class DeviceOwnerClearResult(
+        val deviceOwnerCleared: Boolean,
+        val activeAdminCleared: Boolean,
+        val errorDetail: String? = null
+    )
+
     /**
-     * Temporarily releases uninstall/safe-boot/factory-reset locks and persistent Home launcher
-     * so IT Admin can perform maintenance or cleanly uninstall the APK when needed.
+     * Temporarily releases uninstall/safe-boot/factory-reset locks, LockTask whitelist,
+     * and persistent Home launcher so IT Admin can perform maintenance or cleanly uninstall/reset.
      */
     fun releaseHardenedPoliciesForMaintenance(context: Context): Boolean {
         setHomeLauncherActive(context, enabled = false)
@@ -105,27 +111,67 @@ object KioskController {
 
         val admin = adminComponentName(context)
         return runCatching {
+            dpm.setLockTaskPackages(admin, emptyArray())
             dpm.clearPackagePersistentPreferredActivities(admin, context.packageName)
             dpm.setUninstallBlocked(admin, context.packageName, false)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
             dpm.clearUserRestriction(admin, UserManager.DISALLOW_FACTORY_RESET)
+            dpm.clearUserRestriction(admin, UserManager.DISALLOW_UNINSTALL_APPS)
             true
         }.getOrDefault(false)
     }
 
     /**
-     * Releases all Device Owner restrictions and permanently relinquishes Device Owner status
-     * so IT Admin can cleanly uninstall the APK or send the Hisense panel for factory repair.
+     * Releases all Device Owner restrictions, relinquishes Device Owner status, AND deactivates
+     * the residual Device Admin receiver so Android Settings immediately enables Uninstall.
      */
     @Suppress("DEPRECATION")
-    fun clearDeviceOwnerForUninstall(context: Context): Boolean {
+    fun clearDeviceOwnerForUninstallDetailed(context: Context): DeviceOwnerClearResult {
         releaseHardenedPoliciesForMaintenance(context)
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
-            ?: return false
-        if (!dpm.isDeviceOwnerApp(context.packageName)) return true
+            ?: return DeviceOwnerClearResult(false, false, "DevicePolicyManager tidak tersedia")
+        val admin = adminComponentName(context)
+        var capturedError: String? = null
+
+        if (dpm.isDeviceOwnerApp(context.packageName)) {
+            runCatching {
+                dpm.clearDeviceOwnerApp(context.packageName)
+            }.onFailure { err ->
+                capturedError = "${err.javaClass.simpleName}: ${err.message ?: "ditolak Android"}"
+            }
+        }
+
+        val ownerCleared = !dpm.isDeviceOwnerApp(context.packageName)
+        if (ownerCleared && dpm.isAdminActive(admin)) {
+            runCatching {
+                dpm.removeActiveAdmin(admin)
+            }.onFailure { err ->
+                if (capturedError == null) {
+                    capturedError = "Admin aktif belum terlepas: ${err.message ?: err.javaClass.simpleName}"
+                }
+            }
+        }
+        val adminCleared = !dpm.isAdminActive(admin)
+        return DeviceOwnerClearResult(
+            deviceOwnerCleared = ownerCleared,
+            activeAdminCleared = adminCleared,
+            errorDetail = capturedError
+        )
+    }
+
+    fun clearDeviceOwnerForUninstall(context: Context): Boolean {
+        val res = clearDeviceOwnerForUninstallDetailed(context)
+        return res.deviceOwnerCleared && res.activeAdminCleared
+    }
+
+    fun launchUninstallSelf(context: Context): Boolean {
         return runCatching {
-            dpm.clearDeviceOwnerApp(context.packageName)
-            !dpm.isDeviceOwnerApp(context.packageName)
+            val uninstallIntent = Intent(Intent.ACTION_DELETE).apply {
+                data = android.net.Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(uninstallIntent)
+            true
         }.getOrDefault(false)
     }
 

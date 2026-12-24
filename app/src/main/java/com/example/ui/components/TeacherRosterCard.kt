@@ -386,7 +386,7 @@ fun TeacherRosterCard(
                 value = teacherName,
                 onValueChange = { teacherName = it.take(40) },
                 label = { Text("Nama Guru") },
-                placeholder = { Text("Contoh: Pak Budi / Bu Siti") },
+                placeholder = { Text("Masukkan nama lengkap guru") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -399,7 +399,7 @@ fun TeacherRosterCard(
                     teacherUsername = next.lowercase().filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }.take(28)
                 },
                 label = { Text("Username Login Guru (Opsional · otomatis dari nama)") },
-                placeholder = { Text("Contoh: pakbudi") },
+                placeholder = { Text("Masukkan username huruf kecil") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -410,7 +410,7 @@ fun TeacherRosterCard(
                 value = telegramUserId,
                 onValueChange = { next -> telegramUserId = next.filter { it.isDigit() }.take(20) },
                 label = { Text("ID Telegram Guru (Opsional · untuk Scan QR Bot)") },
-                placeholder = { Text("Contoh: 123456789") },
+                placeholder = { Text("Masukkan angka ID Telegram") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier

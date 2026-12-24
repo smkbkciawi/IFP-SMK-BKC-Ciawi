@@ -98,8 +98,8 @@ class ConfigRepository(private val context: Context) {
         AppConfig(
             isSetupComplete = prefs[Keys.SETUP_COMPLETE] ?: false,
             role = role,
-            deviceId = prefs[Keys.DEVICE_ID] ?: "X-FARMASI-1",
-            roomName = prefs[Keys.ROOM_NAME] ?: "X Farmasi 1",
+            deviceId = prefs[Keys.DEVICE_ID] ?: "",
+            roomName = prefs[Keys.ROOM_NAME] ?: "",
             casaOsUrl = prefs[Keys.CASAOS_URL] ?: DEFAULT_SCHOOL_SERVER_URL,
             casaOsApiToken = prefs[Keys.CASAOS_API_TOKEN] ?: "",
             teacherSessionToken = prefs[Keys.TEACHER_SESSION_TOKEN] ?: "",
@@ -148,70 +148,20 @@ class ConfigRepository(private val context: Context) {
                 TotpEngine.generateSecret().also { prefs[Keys.TOTP_SECRET] = it }
             }
 
-            if (prefs[Keys.DEMO_SEEDED] != true) {
-                val existingClasses = decodeClasses(prefs[Keys.CLASSES_JSON])
-                if (existingClasses.isEmpty()) {
-                    val demoClasses = listOf(
-                        ClassRoomEntry(id = "X-FARMASI-1", name = "X Farmasi 1"),
-                        ClassRoomEntry(id = "X-FARMASI-2", name = "X Farmasi 2"),
-                        ClassRoomEntry(id = "XI-FARMASI-1", name = "XI Farmasi 1"),
-                        ClassRoomEntry(id = "XI-KEPERAWATAN-1", name = "XI Keperawatan 1"),
-                        ClassRoomEntry(id = "XII-FARMASI-1", name = "XII Farmasi 1"),
-                        ClassRoomEntry(id = "XII-KEPERAWATAN-1", name = "XII Keperawatan 1"),
-                        ClassRoomEntry(id = "LAB-FARMASI", name = "Lab Farmasi"),
-                        ClassRoomEntry(id = "LAB-KOMPUTER", name = "Lab Komputer")
-                    )
-                    prefs[Keys.CLASSES_JSON] = classesAdapter.toJson(demoClasses)
-                }
-
-                val existingTeachers = decodeTeachers(prefs[Keys.TEACHERS_JSON])
-                if (existingTeachers.isEmpty()) {
-                    val sitiHash = TeacherTokenHasher.hashToken("123456")
-                    val budiHash = TeacherTokenHasher.hashToken("654321")
-                    val dewiHash = TeacherTokenHasher.hashToken("112233")
-                    val demoTeachers = listOf(
-                        TeacherEntry(
-                            id = "t_demo_siti",
-                            name = "Ibu Siti Rahma, S.Pd.",
-                            username = "busiti",
-                            telegramUserId = "",
-                            tokenSalt = sitiHash.saltHex,
-                            tokenHash = sitiHash.hashHex,
-                            active = true,
-                            expiresAtMillis = 0L
-                        ),
-                        TeacherEntry(
-                            id = "t_demo_budi",
-                            name = "Bpk. Budi Santoso, S.Kom.",
-                            username = "pakbudi",
-                            telegramUserId = "",
-                            tokenSalt = budiHash.saltHex,
-                            tokenHash = budiHash.hashHex,
-                            active = true,
-                            expiresAtMillis = 0L
-                        ),
-                        TeacherEntry(
-                            id = "t_demo_dewi",
-                            name = "Ibu Dewi Lestari, S.Farm.",
-                            username = "budewi",
-                            telegramUserId = "",
-                            tokenSalt = dewiHash.saltHex,
-                            tokenHash = dewiHash.hashHex,
-                            active = true,
-                            expiresAtMillis = 0L
-                        )
-                    )
-                    prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(demoTeachers)
-                }
-
-                if (prefs[Keys.ADMIN_PIN_HASH].isNullOrBlank()) {
-                    val demoPin = PinHasher.hashPin("1234")
-                    prefs[Keys.ADMIN_PIN_SALT] = demoPin.saltHex
-                    prefs[Keys.ADMIN_PIN_HASH] = demoPin.hashHex
-                }
-
-                prefs[Keys.DEMO_SEEDED] = true
+            // Always purge any legacy dummy teacher entries from earlier versions; never seed dummy data
+            val legacyDummyIds = setOf("t_demo_siti", "t_demo_budi", "t_demo_dewi")
+            val existingTeachers = decodeTeachers(prefs[Keys.TEACHERS_JSON])
+            val cleanedTeachers = existingTeachers.filterNot { it.id in legacyDummyIds }
+            if (cleanedTeachers.size != existingTeachers.size) {
+                prefs[Keys.TEACHERS_JSON] = teachersAdapter.toJson(cleanedTeachers)
             }
+            val existingTodos = decodeTodos(prefs[Keys.ADMIN_TODOS_JSON])
+            if (existingTodos.any { it.id == "todo_clean_dummy" }) {
+                prefs[Keys.ADMIN_TODOS_JSON] = todosAdapter.toJson(
+                    existingTodos.filterNot { it.id == "todo_clean_dummy" }
+                )
+            }
+            prefs[Keys.DEMO_SEEDED] = true
 
             // If teacher logged in with "Ingat saya" unchecked, require fresh login on next app start
             if (prefs[Keys.ROLE] == AppRole.TEACHER.name &&
@@ -562,7 +512,7 @@ class ConfigRepository(private val context: Context) {
     ) {
         val cleanUrl = serverUrl.trim().trimEnd('/')
         val cleanToken = apiToken.trim()
-        val cleanRoom = roomName.trim().ifBlank { "X Farmasi 1" }
+        val cleanRoom = roomName.trim().ifBlank { "Ruang IFP" }
         val derivedId = deviceId?.trim()?.takeIf { it.isNotBlank() }?.let { deriveDeviceIdFromClassName(it) }
             ?: deriveDeviceIdFromClassName(cleanRoom)
         val cleanPin = adminPin?.filter { it.isDigit() }?.takeIf { it.length >= 4 }
@@ -1005,38 +955,26 @@ class ConfigRepository(private val context: Context) {
     private fun defaultAdminTodos(): List<AdminTodoItem> = listOf(
         AdminTodoItem(
             id = "todo_change_pin",
-            title = "Ganti PIN Admin demo (1234)",
+            title = "Atur PIN Admin Sekolah",
             subtitle = "Menu Server & Sistem -> Pengaturan Lanjutan -> Ganti PIN Admin.",
             done = false
         ),
         AdminTodoItem(
-            id = "todo_clean_dummy",
-            title = "Hapus 3 akun guru dummy & input guru asli",
-            subtitle = "Hapus busiti, pakbudi, budewi lalu tambah manual atau impor Excel (.xlsx).",
-            done = false
-        ),
-        AdminTodoItem(
             id = "todo_deploy_casaos",
-            title = "Jalankan CasaOS port 8788 & Cloudflare Tunnel",
-            subtitle = "Deploy container ifp-bkc di serverbkc lalu arahkan ifp.adminbkc.web.id.",
+            title = "Hubungkan ke Server CasaOS",
+            subtitle = "Pair panel IFP melalui QR / Kode Pairing 6 digit dari Web Admin.",
             done = false
         ),
         AdminTodoItem(
             id = "todo_telegram_bot",
-            title = "Aktifkan Bot Telegram (@BotFather)",
-            subtitle = "Isi token bot & ID Admin di docker-compose.yml, lalu uji /id dan /status.",
+            title = "Aktifkan Bot Telegram Admin",
+            subtitle = "Atur token bot & Chat ID Admin di Web Admin agar laporan otomatis masuk.",
             done = false
         ),
         AdminTodoItem(
             id = "todo_adb_kiosk",
-            title = "Aktifkan ADB Device Owner di tiap IFP kelas",
-            subtitle = "Salin perintah ADB Anti-Oprek agar siswa tidak bisa keluar atau uninstall APK.",
-            done = false
-        ),
-        AdminTodoItem(
-            id = "todo_share_wa",
-            title = "Bagikan APK + panduan login 3 langkah ke grup WA guru",
-            subtitle = "Gunakan tombol Salin Pesan WA Guru di bawah agar guru langsung siap pakai.",
+            title = "Aktifkan Kiosk Device Owner di tiap IFP",
+            subtitle = "Gunakan installer 1-Wi-Fi agar panel otomatis mengunci & menerima update OTA.",
             done = false
         )
     )
@@ -1051,7 +989,7 @@ class ConfigRepository(private val context: Context) {
                 .uppercase()
                 .replace(Regex("[^A-Z0-9]+"), "-")
                 .trim('-')
-            return slug.ifBlank { "X-FARMASI-1" }.take(32)
+            return slug.ifBlank { "IFP-UNIT" }.take(32)
         }
 
         fun deriveUsernameFromName(name: String): String {

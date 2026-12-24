@@ -469,6 +469,29 @@ class CasaOsApiClient {
         )
     }
 
+    suspend fun setDeviceGuardEnabled(
+        baseUrl: String,
+        apiToken: String,
+        deviceId: String,
+        roomName: String,
+        enabled: Boolean,
+        reason: String = "ifp_switch"
+    ): ApiResult<GuardToggleResponse> {
+        val safeId = sanitizePathSegment(deviceId)
+        return post(
+            baseUrl = baseUrl,
+            path = "/api/devices/$safeId/guard-toggle",
+            apiToken = apiToken,
+            bodyObj = GuardToggleRequest(
+                enabled = enabled,
+                roomName = roomName,
+                reason = reason
+            ),
+            bodyClass = GuardToggleRequest::class.java,
+            responseClass = GuardToggleResponse::class.java
+        )
+    }
+
     private suspend fun <R> get(
         baseUrl: String,
         path: String,

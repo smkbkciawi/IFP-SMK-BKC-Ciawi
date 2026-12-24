@@ -68,8 +68,8 @@ data class AdminTodoItem(
 data class AppConfig(
     val isSetupComplete: Boolean = false,
     val role: AppRole = AppRole.IFP,
-    val deviceId: String = "X-FARMASI-1",
-    val roomName: String = "X Farmasi 1",
+    val deviceId: String = "",
+    val roomName: String = "",
     val casaOsUrl: String = DEFAULT_SCHOOL_SERVER_URL,
     val casaOsApiToken: String = "",
     val teacherSessionToken: String = "",
@@ -226,6 +226,8 @@ data class DeviceStatusDto(
     val otaAutoUpdateEnabled: Boolean = true,
     val otaWindowHoursWib: String? = null,
     val otaTriggerId: Int = 0,
+    val guardEnabled: Boolean = true,
+    val guardUpdatedAtMillis: Long = 0L,
     val managedApps: List<ManagedSchoolAppDto> = emptyList()
 )
 
@@ -452,6 +454,21 @@ data class OtaReportResponse(
     val recorded: Boolean = false,
     val cleared: Boolean = false,
     val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GuardToggleRequest(
+    val enabled: Boolean,
+    val roomName: String = "",
+    val reason: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GuardToggleResponse(
+    val ok: Boolean = false,
+    val deviceId: String = "",
+    val guardEnabled: Boolean = true,
+    val guardUpdatedAtMillis: Long = 0L
 )
 
 

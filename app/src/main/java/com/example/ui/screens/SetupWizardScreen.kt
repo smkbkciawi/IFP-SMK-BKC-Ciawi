@@ -109,7 +109,12 @@ fun SetupWizardScreen(
             }
         )
     }
-    var useCustomClassInput by remember { mutableStateOf(false) }
+    val availableClasses: List<ClassRoomEntry> = remember(uiState.pairingClasses, uiState.config.classRooms) {
+        if (uiState.pairingClasses.isNotEmpty()) uiState.pairingClasses else uiState.config.classRooms
+    }
+    var useCustomClassInput by remember(availableClasses.isEmpty()) {
+        mutableStateOf(availableClasses.isEmpty())
+    }
     var classDropdownExpanded by remember { mutableStateOf(false) }
     var apiTokenInput by remember(uiState.config.casaOsApiToken) {
         mutableStateOf(uiState.config.casaOsApiToken)
@@ -119,12 +124,6 @@ fun SetupWizardScreen(
     var showSetupAdminPin by remember { mutableStateOf(false) }
     var ifpValidationError by remember { mutableStateOf<String?>(null) }
 
-    val availableClasses: List<ClassRoomEntry> = remember(uiState.pairingClasses, uiState.config.classRooms) {
-        if (uiState.pairingClasses.isNotEmpty()) uiState.pairingClasses else uiState.config.classRooms
-    }
-    val hasDemoAccounts = remember(uiState.config.teachers) {
-        uiState.config.teachers.any { it.username.equals("busiti", ignoreCase = true) }
-    }
     val serverHostUrl = uiState.config.casaOsUrl.ifBlank { "https://ifp.adminbkc.web.id" }
 
     GlassBackdrop {
@@ -402,18 +401,20 @@ fun SetupWizardScreen(
                                             className = it.take(36)
                                             ifpValidationError = null
                                         },
-                                        label = { Text("Nama Kelas") },
-                                        placeholder = { Text("Contoh: X Farmasi 1 / Lab Komputer") },
+                                        label = { Text("Nama Kelas / Ruangan") },
+                                        placeholder = { Text("Masukkan nama kelas atau ruangan") },
                                         singleLine = true,
                                         shape = RoundedCornerShape(16.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("setup_room_input")
                                     )
-                                    TextButton(
-                                        onClick = { useCustomClassInput = false }
-                                    ) {
-                                        Text("Pilih dari dropdown kelas")
+                                    if (availableClasses.isNotEmpty()) {
+                                        TextButton(
+                                            onClick = { useCustomClassInput = false }
+                                        ) {
+                                            Text("Pilih dari daftar kelas server")
+                                        }
                                     }
                                 }
                             }
@@ -427,8 +428,8 @@ fun SetupWizardScreen(
                                     adminPin = next.filter { it.isDigit() }.take(8)
                                     ifpValidationError = null
                                 },
-                                label = { Text("PIN Admin (Min. 4 Angka)") },
-                                placeholder = { if (hasDemoAccounts) Text("Demo: 1234") },
+                                label = { Text("Buat PIN Admin (Min. 4 Angka)") },
+                                placeholder = { Text("Masukkan PIN Admin pilihan Anda") },
                                 singleLine = true,
                                 visualTransformation = if (showSetupAdminPin) VisualTransformation.None else PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
@@ -457,9 +458,7 @@ fun SetupWizardScreen(
                                             }
                                         )
                                     }
-                                } ?: if (hasDemoAccounts) {
-                                    { Text("Gunakan PIN Admin (Demo: 1234)") }
-                                } else null,
+                                },
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()

@@ -95,7 +95,7 @@ data class IfpGuardUiState(
     val liveTotpCode: String = "000000",
     val totpRemainingSeconds: Int = 900,
     val remoteDevices: List<DeviceStatusDto> = emptyList(),
-    val selectedTargetDeviceId: String = "X-FARMASI-1",
+    val selectedTargetDeviceId: String = "",
     val selectedUnlockDurationMinutes: Int = 90,
     val isSendingRemoteCommand: Boolean = false,
     val isLoggingInTeacher: Boolean = false,
@@ -529,7 +529,92 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
         showMessage("Proteksi penuh Android 13 (Auto-Boot Home, Anti-Uninstall & Anti-Safe-Mode) aktif kembali.")
     }
 
+    fun setIfpGuardEnabled(
+        enabled: Boolean,
+        notifyServer: Boolean = true,
+        sourceLabel: String = "Saklar Admin IFP",
+        minimizeWhenOff: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val appContext = getApplication<Application>()
+            val cfg = repository.getCurrentConfig()
+            val roomLabel = cfg.roomName.ifBlank { cfg.deviceId.ifBlank { "Panel IFP" } }
+            if (!enabled) {
+                maintenanceModeUnlocked = true
+                repository.setAppPaused(durationMinutes = 0)
+                KioskController.releaseHardenedPoliciesForMaintenance(appContext)
+                SessionGuardService.stop(appContext)
+                if (notifyServer && cfg.casaOsApiToken.isNotBlank() && cfg.deviceId.isNotBlank()) {
+                    callAdminApiWithLanFallback(cfg) { url ->
+                        apiClient.setDeviceGuardEnabled(
+                            baseUrl = url,
+                            apiToken = cfg.casaOsApiToken,
+                            deviceId = cfg.deviceId,
+                            roomName = cfg.roomName,
+                            enabled = false,
+                            reason = "ifp_switch_off"
+                        )
+                    }
+                }
+                reportOrQueueAlert(
+                    type = "MAINTENANCE_PAUSED",
+                    actorName = sourceLabel,
+                    detail = "⏻ Saklar Kunci IFP di $roomLabel dimatikan (OFF · Bebas Android)."
+                )
+                refreshDeviceOwnerStatus()
+                _uiState.update {
+                    it.copy(
+                        pendingMinimizeToDesktop = minimizeWhenOff,
+                        statusBanner = "Saklar Kunci IFP: OFF · Panel bebas dipakai seperti Android biasa"
+                    )
+                }
+            } else {
+                maintenanceModeUnlocked = false
+                repository.clearAppPaused()
+                repository.lockScreen(pendingServerSync = notifyServer)
+                KioskController.syncKioskState(
+                    context = appContext,
+                    isIfpRole = cfg.isSetupComplete && cfg.role == AppRole.IFP,
+                    isLocked = true,
+                    isAppPaused = false
+                )
+                if (notifyServer && cfg.casaOsApiToken.isNotBlank() && cfg.deviceId.isNotBlank()) {
+                    val res = callAdminApiWithLanFallback(cfg) { url ->
+                        apiClient.setDeviceGuardEnabled(
+                            baseUrl = url,
+                            apiToken = cfg.casaOsApiToken,
+                            deviceId = cfg.deviceId,
+                            roomName = cfg.roomName,
+                            enabled = true,
+                            reason = "ifp_switch_on"
+                        )
+                    }
+                    if (res is ApiResult.Success) {
+                        repository.clearPendingServerLockSync()
+                    }
+                }
+                reportOrQueueAlert(
+                    type = "MAINTENANCE_RESUMED",
+                    actorName = sourceLabel,
+                    detail = "🔒 Saklar Kunci IFP di $roomLabel dinyalakan (ON · Proteksi aktif)."
+                )
+                refreshDeviceOwnerStatus()
+                _uiState.update {
+                    it.copy(
+                        enteredToken = "",
+                        tokenError = null,
+                        statusBanner = "Saklar Kunci IFP: ON · Kunci layar & proteksi aktif kembali"
+                    )
+                }
+            }
+        }
+    }
+
     fun pauseAppForMaintenance(durationMinutes: Int) {
+        if (durationMinutes <= 0) {
+            setIfpGuardEnabled(enabled = false, notifyServer = true, minimizeWhenOff = true)
+            return
+        }
         viewModelScope.launch {
             val appContext = getApplication<Application>()
             val cfg = repository.getCurrentConfig()
@@ -537,7 +622,6 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             KioskController.setHomeLauncherActive(appContext, enabled = false)
             SessionGuardService.stop(appContext)
             val durationLabel = when {
-                durationMinutes <= 0 -> "Tanpa Batas (Manual)"
                 durationMinutes % 60 == 0 -> "${durationMinutes / 60} Jam"
                 else -> "$durationMinutes Menit"
             }
@@ -551,57 +635,18 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 it.copy(
                     showAdminSettings = false,
                     pendingMinimizeToDesktop = true,
-                    statusBanner = "Aplikasi IFP dimatikan sementara ($durationLabel) · Membuka Desktop Hisense"
+                    statusBanner = "Saklar Kunci IFP: OFF sementara ($durationLabel) · Membuka Desktop Hisense"
                 )
             }
         }
     }
 
     fun resumeAppFromMaintenance(
-        reason: String = "Kunci IFP diaktifkan kembali",
+        reason: String = "Saklar Kunci IFP: ON · Kunci aktif kembali",
         notifyServer: Boolean = true
     ) {
-        viewModelScope.launch {
-            val appContext = getApplication<Application>()
-            val cfg = repository.getCurrentConfig()
-            maintenanceModeUnlocked = false
-            repository.clearAppPaused()
-            repository.lockScreen(pendingServerSync = notifyServer)
-            KioskController.syncKioskState(
-                context = appContext,
-                isIfpRole = cfg.isSetupComplete && cfg.role == AppRole.IFP,
-                isLocked = true,
-                isAppPaused = false
-            )
-            if (notifyServer && cfg.casaOsApiToken.isNotBlank()) {
-                val res = callAdminApiWithLanFallback(cfg) { url ->
-                    apiClient.remoteLock(
-                        baseUrl = url,
-                        apiToken = cfg.casaOsApiToken,
-                        deviceId = cfg.deviceId,
-                        roomName = cfg.roomName,
-                        reason = "maintenance_resumed"
-                    )
-                }
-                if (res is ApiResult.Success) {
-                    repository.clearPendingServerLockSync()
-                }
-            }
-            reportOrQueueAlert(
-                type = "MAINTENANCE_RESUMED",
-                actorName = "Admin IT",
-                detail = "🔒 Aplikasi kunci IFP di ${cfg.roomName} diaktifkan kembali ($reason)."
-            )
-            refreshDeviceOwnerStatus()
-            _uiState.update {
-                it.copy(
-                    showAdminSettings = false,
-                    enteredToken = "",
-                    tokenError = null,
-                    statusBanner = reason
-                )
-            }
-        }
+        setIfpGuardEnabled(enabled = true, notifyServer = notifyServer, sourceLabel = "Admin IT")
+        _uiState.update { it.copy(showAdminSettings = false, statusBanner = reason) }
     }
 
     fun clearDeviceOwnerPermanently() {
@@ -611,17 +656,23 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             maintenanceModeUnlocked = true
             repository.setAppPaused(durationMinutes = 0)
             SessionGuardService.stop(appContext)
-            val cleared = KioskController.clearDeviceOwnerForUninstall(appContext)
+            val result = KioskController.clearDeviceOwnerForUninstallDetailed(appContext)
             refreshDeviceOwnerStatus()
-            if (cleared) {
+            if (result.deviceOwnerCleared) {
                 reportOrQueueAlert(
                     type = "MAINTENANCE_PAUSED",
                     actorName = "Admin IT",
                     detail = "🔓 Device Owner dicabut di ${cfg.roomName} (siap uninstall / servis pabrik)."
                 )
-                showMessage("Device Owner berhasil dicabut · Aplikasi sekarang bisa di-uninstall normal dari Pengaturan Android.")
+                if (result.activeAdminCleared) {
+                    showMessage("Device Owner & Admin Perangkat berhasil dicabut · Membuka dialog Uninstall...")
+                    KioskController.launchUninstallSelf(appContext)
+                } else {
+                    showMessage("Device Owner dicabut · Matikan Admin Perangkat di Pengaturan Android jika tombol Uninstall masih abu-abu.")
+                }
             } else {
-                showMessage("Blokir uninstall & Home Launcher dilepas · Jika masih Device Owner, cabut lewat ADB.")
+                val extra = result.errorDetail?.let { " ($it)" }.orEmpty()
+                showMessage("Android menolak pencabutan Device Owner otomatis$extra · Blokir Factory Reset sudah dibuka jika perlu reset pabrik.")
             }
         }
     }
@@ -657,7 +708,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 )
                 return@launch
             }
-            val resolvedRoom = cleanRoom.ifBlank { existing.roomName.ifBlank { "X Farmasi 1" } }
+            val resolvedRoom = cleanRoom.ifBlank { existing.roomName.ifBlank { "Ruang IFP" } }
             _uiState.update { it.copy(isZeroTouchProvisioning = true) }
             try {
                 maintenanceModeUnlocked = false
@@ -966,6 +1017,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
 
     private var lastObservedRemoteLockAt: Long = 0L
     private var lastObservedRemoteUnlockAt: Long = 0L
+    private var lastObservedRemoteGuardAt: Long = 0L
 
     private suspend fun pollCasaOsServer(config: AppConfig, syncRoster: Boolean) {
         if (config.role == AppRole.IFP || _uiState.value.showAdminSettings) {
@@ -1033,26 +1085,44 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                     evaluateManagedSchoolAppsFromStatus(config, remote, isOwnerNow)
                     if (config.role == AppRole.IFP && config.isSetupComplete) {
                         val isPausedNow = config.isMaintenancePausedNow()
-                        val isExplicitRemoteLock = remote.source == "remote_lock" ||
-                            remote.source == "web_teacher_lock" ||
-                            remote.source == "teacher_finish" ||
-                            remote.source == "telegram_lock" ||
-                            remote.source == "emergency_lock_all" ||
-                            remote.source == "telegram_lock_all" ||
-                            remote.source == "web_lock_all" ||
-                            remote.source == "web_admin"
-
-                        if (isPausedNow) {
-                            if (remote.locked && isExplicitRemoteLock &&
-                                remote.updatedAtMillis > maxOf(lastObservedRemoteLockAt, config.appPausedAtMillis)
-                            ) {
-                                lastObservedRemoteLockAt = remote.updatedAtMillis
-                                resumeAppFromMaintenance(
-                                    reason = "Kunci IFP diaktifkan kembali jarak jauh via CasaOS",
-                                    notifyServer = false
+                        if (remote.guardUpdatedAtMillis > maxOf(lastObservedRemoteGuardAt, config.appPausedAtMillis)) {
+                            lastObservedRemoteGuardAt = remote.guardUpdatedAtMillis
+                            if (!remote.guardEnabled && !isPausedNow) {
+                                setIfpGuardEnabled(
+                                    enabled = false,
+                                    notifyServer = false,
+                                    sourceLabel = "Saklar Web Admin",
+                                    minimizeWhenOff = true
                                 )
+                            } else if (remote.guardEnabled && isPausedNow) {
+                                setIfpGuardEnabled(
+                                    enabled = true,
+                                    notifyServer = false,
+                                    sourceLabel = "Saklar Web Admin"
+                                )
+                                _uiState.update { it.copy(showAdminSettings = false) }
                             }
                         } else {
+                            val isExplicitRemoteLock = remote.source == "remote_lock" ||
+                                remote.source == "web_teacher_lock" ||
+                                remote.source == "teacher_finish" ||
+                                remote.source == "telegram_lock" ||
+                                remote.source == "emergency_lock_all" ||
+                                remote.source == "telegram_lock_all" ||
+                                remote.source == "web_lock_all" ||
+                                remote.source == "web_admin"
+
+                            if (isPausedNow) {
+                                if (remote.locked && isExplicitRemoteLock &&
+                                    remote.updatedAtMillis > maxOf(lastObservedRemoteLockAt, config.appPausedAtMillis)
+                                ) {
+                                    lastObservedRemoteLockAt = remote.updatedAtMillis
+                                    resumeAppFromMaintenance(
+                                        reason = "Saklar Kunci IFP: ON (diaktifkan via CasaOS)",
+                                        notifyServer = false
+                                    )
+                                }
+                            } else {
                             if (config.isLocked && remote.locked && remote.updatedAtMillis > lastObservedRemoteLockAt) {
                                 lastObservedRemoteLockAt = remote.updatedAtMillis
                             }
@@ -1099,6 +1169,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                                     repository.lockScreen()
                                     _uiState.update {
                                         it.copy(statusBanner = "Dikunci jarak jauh via CasaOS")
+                                    }
                                     }
                                 }
                             }
@@ -1408,13 +1479,13 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update {
                     it.copy(
                         isPairingSubmitting = false,
-                        pairingStatusMessage = "PIN Admin salah (demo default: 1234)"
+                        pairingStatusMessage = "PIN Admin salah. Periksa kembali PIN Admin Anda."
                     )
                 }
                 return@launch
             }
 
-            val cleanClass = className.trim().ifBlank { existingCfg.roomName.ifBlank { "X Farmasi 1" } }
+            val cleanClass = className.trim().ifBlank { existingCfg.roomName.ifBlank { "Ruang IFP" } }
             val cleanUrl = casaOsUrl.trim().trimEnd('/').ifBlank { existingCfg.casaOsUrl.ifBlank { DEFAULT_SCHOOL_SERVER_URL } }
             var cleanToken = casaOsApiToken.trim().ifBlank { existingCfg.casaOsApiToken }
 
@@ -3451,7 +3522,7 @@ class IfpGuardViewModel(application: Application) : AndroidViewModel(application
             _uiState.update {
                 it.copy(
                     showAdminSettings = false,
-                    selectedTargetDeviceId = deviceId.trim().uppercase().ifBlank { "X-FARMASI-1" },
+                    selectedTargetDeviceId = deviceId.trim().uppercase().ifBlank { "IFP-UNIT" },
                     statusBanner = if (synced) {
                         it.statusBanner ?: "Pengaturan disimpan & tersinkron ke Web CasaOS"
                     } else if (updatedCfg.casaOsApiToken.isBlank()) {

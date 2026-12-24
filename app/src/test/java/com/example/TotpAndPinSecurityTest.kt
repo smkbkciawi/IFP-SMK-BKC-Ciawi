@@ -176,6 +176,8 @@ class TotpAndPinSecurityTest {
                 """
                 const fs = require('fs');
                 const src = fs.readFileSync(process.argv[2], 'utf8');
+                const vm = src.match(/const SERVER_VERSION\s*=\s*['"]([^'"]+)['"]/);
+                const SERVER_VERSION = vm ? vm[1] : '3.9-switch';
                 function checkHtmlConst(name) {
                   const re = new RegExp('const ' + name + ' = \\[([\\s\\S]*?)\\]\\.join\\(\\\'\\\'\\);');
                   const m = src.match(re);

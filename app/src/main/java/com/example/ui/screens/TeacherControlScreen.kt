@@ -687,7 +687,7 @@ fun TeacherControlScreen(
                                     onSelectTargetDevice(next)
                                 },
                                 label = { Text("ID Panel Kelas") },
-                                placeholder = { Text("Contoh: X-FARMASI-1") },
+                                placeholder = { Text("Masukkan ID panel kelas") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
